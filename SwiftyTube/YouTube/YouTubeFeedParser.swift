@@ -543,6 +543,22 @@ let viewCount = InnerTubeDecode.runsTextTolerant(renderer["viewCountText"])
         }
     }
 
+    /// The `setVideoId` of `videoId` inside a playlist page
+    /// (`VL…` browse response). `browse/edit_playlist` removal actions need
+    /// this per-entry id, which the `YouTubeVideo` model doesn't carry.
+    public static func setVideoId(forVideoId videoId: String, in json: [String: Any]) -> String? {
+        var result: String?
+        walk(json) { renderer, key in
+            guard result == nil,
+                  key == "playlistVideoRenderer" || key == "playlistPanelVideoRenderer",
+                  renderer["videoId"] as? String == videoId,
+                  let setVideoId = renderer["setVideoId"] as? String,
+                  !setVideoId.isEmpty else { return }
+            result = setVideoId
+        }
+        return result
+    }
+
     /// Sweep for `keys`, deduping by the model's identity.
     static func collect<T: YouTubeIdentifiable>(
         in json: [String: Any],
