@@ -32,7 +32,10 @@ struct YouTubeWatchParserTests {
                 { "videoSecondaryInfoRenderer": {
                     "owner": { "videoOwnerRenderer": {
                         "title": { "runs": [{ "text": "Owner" }] },
-                        "navigationEndpoint": { "browseEndpoint": { "browseId": "UCo" } }
+                        "navigationEndpoint": { "browseEndpoint": { "browseId": "UCo" } },
+                        "subscribeButton": { "subscribeButtonRenderer": {
+                            "subscribed": true
+                        } }
                     } }
                 } }
               ]
@@ -95,11 +98,20 @@ struct YouTubeWatchParserTests {
         #expect(watch.video?.viewCountText == "10 views")
         #expect(watch.video?.channelTitle == "Owner")
         #expect(watch.video?.channelId == "UCo")
+        #expect(watch.isSubscribed == true)
         #expect(watch.related.map(\.videoId) == ["rel1"])
         #expect(watch.chapters.first?.title == "Intro")
         #expect(watch.chapters.first?.startSeconds == 65)
         #expect(watch.transcriptParams == "TPARAMS")
         #expect(watch.commentsContinuation == "CTOKEN")
+    }
+
+    @Test("watch parses unsubscribed state")
+    func unsubscribed() {
+        let json = jsonObject(#"""
+        { "subscribeButtonRenderer": { "subscribed": false } }
+        """#)
+        #expect(YouTubeWatchParser.isSubscribed(in: json) == false)
     }
 
     @Test("transcript parses segment and cue shapes")

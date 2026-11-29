@@ -17,10 +17,39 @@ public enum YouTubeWatchParser: Sendable {
             video: currentVideo(in: json, videoId: videoId),
             related: related,
             chapters: chapters(in: json),
+            isSubscribed: isSubscribed(in: json),
             transcriptParams: transcriptParams(in: json),
             commentsContinuation: commentsContinuation(in: json),
             continuation: YouTubeFeedParser.continuation(in: json)
         )
+    }
+
+    public static func isSubscribed(in json: [String: Any]) -> Bool? {
+        // Prefer the owner’s subscribe button under the secondary info block.
+        var ownerState: Bool?
+        YouTubeFeedParser.walk(json) { renderer, key in
+            guard ownerState == nil, key == "videoSecondaryInfoRenderer" else { return }
+            guard let owner = InnerTubeDecode.dict(
+                at: ["owner", "videoOwnerRenderer"], in: renderer
+            ) else { return }
+            if let button = InnerTubeDecode.dict(
+                at: ["subscribeButton", "subscribeButtonRenderer"], in: owner
+            ) {
+                ownerState = button["subscribed"] as? Bool
+            } else {
+                ownerState = owner["subscribed"] as? Bool
+            }
+        }
+        if let ownerState { return ownerState }
+
+        // Some response shapes flatten the renderer; fall back to the first
+        // subscribe button anywhere in the response.
+        var fallbackState: Bool?
+        YouTubeFeedParser.walk(json) { renderer, key in
+            guard fallbackState == nil, key == "subscribeButtonRenderer" else { return }
+            fallbackState = renderer["subscribed"] as? Bool
+        }
+        return fallbackState
     }
 
     /// Transcript segments from a `get_transcript` response. Handles both the

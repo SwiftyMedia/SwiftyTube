@@ -181,6 +181,9 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
     public var video: YouTubeVideo?
     public var related: [YouTubeVideo]
     public var chapters: [YouTubeChapter]
+    /// Whether the signed-in account is subscribed to the video's channel.
+    /// `nil` when the response has no subscribe button (signed out).
+    public var isSubscribed: Bool?
     /// `get_transcript` params for the transcript panel.
     public var transcriptParams: String?
     /// Continuation token for the full comment section.
@@ -192,6 +195,7 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
         video: YouTubeVideo? = nil,
         related: [YouTubeVideo] = [],
         chapters: [YouTubeChapter] = [],
+        isSubscribed: Bool? = nil,
         transcriptParams: String? = nil,
         commentsContinuation: String? = nil,
         continuation: String? = nil
@@ -199,6 +203,7 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
         self.video = video
         self.related = related
         self.chapters = chapters
+        self.isSubscribed = isSubscribed
         self.transcriptParams = transcriptParams
         self.commentsContinuation = commentsContinuation
         self.continuation = continuation
