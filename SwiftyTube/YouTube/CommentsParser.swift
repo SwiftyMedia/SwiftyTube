@@ -1,6 +1,6 @@
 //
 //  CommentsParser.swift
-//  Trop
+//  SwiftyTube
 //
 //  Created by 686udjie on 12/11/2026.
 //

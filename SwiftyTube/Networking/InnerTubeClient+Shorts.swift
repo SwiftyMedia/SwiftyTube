@@ -1,5 +1,5 @@
 //
-//  YouTubeShortsParser.swift
+//  InnerTubeClient+Shorts.swift
 //  SwiftyTube
 //
 //  Created by 686udjie on 28/11/2026.

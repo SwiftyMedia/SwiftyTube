@@ -1,5 +1,5 @@
 //
-//  YouTubeWatchParser.swift
+//  InnerTubeClient+Notifications.swift
 //  SwiftyTube
 //
 //  Created by 686udjie on 29/11/2026.
