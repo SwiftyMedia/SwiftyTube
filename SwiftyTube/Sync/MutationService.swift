@@ -58,35 +58,15 @@ public actor MutationService {
     }
 
     private func fetchSongMetadata(videoId: String) async throws -> SongMetadata? {
-        let json = try await client.next(videoId: videoId)
-        guard let contents = json["contents"] as? [String: Any],
-              let singleColumn = contents["singleColumnMusicWatchNextResultsRenderer"] as? [String: Any],
-              let tabbed = singleColumn["tabbedRenderer"] as? [String: Any],
-              let watchNext = tabbed["watchNextTabbedResultsRenderer"] as? [String: Any],
-              let tabs = watchNext["tabs"] as? [[String: Any]],
-              let firstTab = tabs.first,
-              let tabRenderer = firstTab["tabRenderer"] as? [String: Any],
-              let content = tabRenderer["content"] as? [String: Any],
-              let results = content["results"] as? [String: Any],
-              let primary = results["primaryInfoRenderer"] as? [String: Any] else {
-            return nil
-        }
-
-        let title = InnerTubeJSON.runsText(primary["title"] as? [String: Any]) ?? ""
-
-        let secondary = results["secondaryInfoRenderer"] as? [String: Any]
-        let byline = secondary?["videoOwnerRenderer"] as? [String: Any]
-        let bylineRuns = InnerTubeJSON.rawRuns(byline?["title"] as? [String: Any])
-        let artistName = bylineRuns.first.map { $0["text"] as? String } ?? nil
-
-        let thumbnailDict = primary["thumbnail"] as? [String: Any]
-        let thumbnails = thumbnailDict?["thumbnails"] as? [[String: Any]]
-        let thumbnailUrl = thumbnails?.last?["url"] as? String
-
-        let lengthSeconds = primary["lengthSeconds"] as? String
-        let duration = lengthSeconds.flatMap { Int($0) } ?? 0
-
-        return SongMetadata(title: title, artistName: artistName, thumbnailUrl: thumbnailUrl, duration: duration, albumName: nil)
+        let json = try await client.player(videoId: videoId)
+        guard let info = YouTubeMusicWatchParser.watch(in: json) else { return nil }
+        return SongMetadata(
+            title: info.title,
+            artistName: info.artistName,
+            thumbnailUrl: info.thumbnailUrl,
+            duration: info.durationSeconds,
+            albumName: nil
+        )
     }
 
     public func repairOrphanSongs() async {

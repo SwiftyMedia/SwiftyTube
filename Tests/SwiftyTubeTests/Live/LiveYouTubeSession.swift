@@ -41,7 +41,10 @@ final class LiveYouTubeSession {
             throw LiveLoginError.missingCredentials
         }
 
-        let auth = try SessionImporter.importSession(from: cookie)
+        let auth = try SessionImporter.importSession(
+            from: cookie,
+            authUserIndex: config.authUser
+        )
         let client = InnerTubeClient(config: .music, auth: auth)
         try await prepare(client)
         guard await isSignedIn(client) else {

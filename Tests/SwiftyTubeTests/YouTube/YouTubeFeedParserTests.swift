@@ -272,4 +272,68 @@ struct YouTubeFeedParserTests {
         #expect(shelves.first?.title == "Trending")
         #expect(shelves.first?.videos.first?.videoId == "sv")
     }
+
+    @Test("search surfaces the corrected query")
+    func correctedQuery() {
+        let didYouMean = feedJSON(#"""
+        { "contents": { "itemSectionRenderer": { "contents": [
+            { "didYouMeanRenderer": {
+                "correctedQuery": { "runs": [{ "text": "corrected term" }] }
+            } }
+        ] } } }
+        """#)
+        #expect(YouTubeFeedParser.searchResults(in: didYouMean).correctedQuery == "corrected term")
+
+        let showingFor = feedJSON(#"""
+        { "contents": { "itemSectionRenderer": { "contents": [
+            { "showingResultsForRenderer": {
+                "endpoint": { "searchEndpoint": { "query": "search instead" } }
+            } }
+        ] } } }
+        """#)
+        #expect(YouTubeFeedParser.searchResults(in: showingFor).correctedQuery == "search instead")
+
+        let plain = feedJSON(#"""
+        { "contents": {} }
+        """#)
+        #expect(YouTubeFeedParser.searchResults(in: plain).correctedQuery == nil)
+    }
+
+    @Test("shorts sequence parses embedded player responses")
+    func shortsSequenceVideos() {
+        let json = feedJSON(#"""
+        { "entries": [
+            { "command": { "reelWatchEndpoint": {
+                "videoId": "s1",
+                "unserializedPrefetchData": { "playerResponse": {
+                    "videoDetails": {
+                        "videoId": "s1",
+                        "title": "A Short",
+                        "author": "Chan",
+                        "channelId": "UCc",
+                        "lengthSeconds": "21",
+                        "thumbnail": { "thumbnails": [{ "url": "t1" }] }
+                    },
+                    "microformat": { "playerMicroformatRenderer": {
+                        "viewCount": "1000", "likeCount": "50"
+                    } }
+                } }
+            } } },
+            { "command": { "reelWatchEndpoint": { "videoId": "s2" } } }
+        ],
+        "continuationEndpoint": { "continuationCommand": { "token": "tok" } } }
+        """#)
+        let page = YouTubeFeedParser.shortsSequence(in: json)
+        #expect(page.videoIds == ["s1", "s2"])
+        #expect(page.continuation == "tok")
+        #expect(page.videos.count == 1)
+        let video = page.videos.first
+        #expect(video?.title == "A Short")
+        #expect(video?.channelTitle == "Chan")
+        #expect(video?.channelId == "UCc")
+        #expect(video?.durationSeconds == 21)
+        #expect(video?.viewCountText == "1,000 views")
+        #expect(video?.likeCountText == "50")
+        #expect(video?.isShort == true)
+    }
 }

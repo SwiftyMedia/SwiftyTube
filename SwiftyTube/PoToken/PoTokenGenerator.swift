@@ -153,6 +153,35 @@ public actor PoTokenGenerator: NSObject {
         minterReady = true
     }
 
+    /// Runs a BotGuard engagement-attestation challenge (from `/att/get`)
+    /// and returns the snapshot `webResponse` token.
+    public func runAttestation(
+        globalName: String,
+        program: String,
+        interpreterJavascript: String
+    ) async throws -> String {
+        try await ensureWebView()
+        let challenge = BotGuardChallenge(
+            program: program,
+            messageId: nil,
+            interpreterHash: nil,
+            globalName: globalName,
+            interpreterJavascript: interpreterJavascript
+        )
+        let challengeJSON = buildChallengeJSON(challenge)
+        let result = try await evalJS("""
+            runBotGuard(\(challengeJSON)).then(function(result) {
+                return JSON.stringify({ response: result.botguardResponse });
+            })
+        """)
+        guard let data = result.data(using: .utf8),
+              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let response = obj["response"] as? String else {
+            throw BotGuardError.descrambleFailed
+        }
+        return response
+    }
+
     private func generatePoToken(_ identifier: String) async throws -> String {
         guard let data = identifier.data(using: .utf8) else {
             throw BotGuardError.descrambleFailed

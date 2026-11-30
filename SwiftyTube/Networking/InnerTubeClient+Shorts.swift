@@ -29,10 +29,15 @@ extension InnerTubeClient {
         }
         let more = try await shorts(continuation: next, client: client)
         var ids = page.videoIds
-        var seen = Set(ids)
-        for id in more.videoIds where seen.insert(id).inserted {
+        var videos = page.videos
+        var seenIds = Set(ids)
+        var seenVideos = Set(videos.map(\.videoId))
+        for id in more.videoIds where seenIds.insert(id).inserted {
             ids.append(id)
         }
-        return YouTubeShortsPage(videoIds: ids, continuation: more.continuation)
+        for video in more.videos where seenVideos.insert(video.videoId).inserted {
+            videos.append(video)
+        }
+        return YouTubeShortsPage(videoIds: ids, videos: videos, continuation: more.continuation)
     }
 }

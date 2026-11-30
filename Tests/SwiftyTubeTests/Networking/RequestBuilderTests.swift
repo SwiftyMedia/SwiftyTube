@@ -91,4 +91,20 @@ struct RequestBuilderTests {
         #expect(noLogin.value(forHTTPHeaderField: "Authorization") == nil)
         #expect(noLogin.value(forHTTPHeaderField: "X-Goog-AuthUser") == nil)
     }
+
+    @Test("AuthUser index follows the session's account position")
+    func authUserIndex() {
+        let signedIn = AuthState(
+            cookies: ["SAPISID": "sapisid-value"],
+            authUserIndex: 1
+        )
+        let request = RequestBuilder.buildRequest(
+            config: .youtube,
+            endpoint: "notification/modify_channel_preference",
+            body: [:],
+            client: .web,
+            auth: signedIn
+        )
+        #expect(request.value(forHTTPHeaderField: "X-Goog-AuthUser") == "1")
+    }
 }

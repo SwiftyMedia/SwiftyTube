@@ -54,6 +54,8 @@ let me = try await tube.accountInfo() // name, optional email/handle/avatar/chan
 
 `.addVideo(videoId:setVideoId:)`, `.removeVideo(setVideoId:)`, `.renamePlaylist(name:)` build the action dicts. Pair local-then-remote writes with `OptimisticMutation.attemptingRemote(remote, rollback:)`.
 
+`subscribe(channelId:)` harvests the channel page's `subscribeEndpoint` params itself — required for `setChannelNotificationPreference` to accept `.all`/`.personalized` (see Usage.md → Channel notifications).
+
 ## Playlists, albums, artists, podcasts
 
 `MutationService` wraps the mutations above with local-store bookkeeping and
@@ -96,8 +98,12 @@ set, and `syncAll(options:)` merges everything in one pass.
 `RegionalCharts.trendingPlaylistId(country: "US", using: tube)` resolves a
 region's charts playlist from `FEmusic_charts`.
 
-`YouTubeMusicArtistParser.biography(in:)` pulls an artist page's bio text;
-`ArtistCredits.parse(runs:)` splits byline runs into `(name, browseId)` pairs.
+`YouTubeMusicWatchParser.watch(in:)` turns a `/player` response into
+`YouTubeMusicWatchInfo` (title, artist name/channel id, thumbnail, duration) —
+the music `/next` response no longer ships the watch header, so `/player` is
+the source for now-playing metadata. `YouTubeMusicArtistParser.biography(in:)`
+pulls an artist page's bio; `ArtistCredits.parse(runs:)` splits byline runs
+into `(name, browseId)` pairs.
 
 ## Library sync
 

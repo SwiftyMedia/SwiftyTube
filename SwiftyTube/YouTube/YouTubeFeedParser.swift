@@ -84,15 +84,43 @@ public enum YouTubeFeedParser: Sendable {
             channels: channels(in: json),
             playlists: playlists(in: json),
             estimatedResults: InnerTubeDecode.intFromStringOrInt(json["estimatedResults"]),
-            continuation: continuation(in: json)
+            continuation: continuation(in: json),
+            correctedQuery: correctedQuery(in: json)
         )
+    }
+
+    /// The alternate query YouTube suggests when it corrects a search —
+    /// `didYouMeanRenderer`'s corrected text, else the "search instead for"
+    /// endpoint of `showingResultsForRenderer`.
+    static func correctedQuery(in json: [String: Any]) -> String? {
+        var suggestion: String?
+        walk(json) { renderer, key in
+            guard suggestion == nil else { return }
+            switch key {
+            case "didYouMeanRenderer":
+                suggestion = InnerTubeDecode.runsTextTolerant(renderer["correctedQuery"])
+                    ?? InnerTubeDecode.string(
+                        at: ["endpoint", "searchEndpoint", "query"], in: renderer
+                    )
+            case "showingResultsForRenderer":
+                suggestion = InnerTubeDecode.string(
+                    at: ["endpoint", "searchEndpoint", "query"], in: renderer
+                )
+            default:
+                break
+            }
+        }
+        return suggestion
     }
 
     /// Shorts reel sequence page (`reel/reel_watch_sequence`): ids live under
     /// `entries[].command.reelWatchEndpoint.videoId`, the next-page token at
-    /// the root `continuationEndpoint`.
+    /// the root `continuationEndpoint`. Each entry also embeds a full
+    /// `playerResponse` (`unserializedPrefetchData`) — title, channel, counts
+    /// and thumbnail come from it for free.
     public static func shortsSequence(in json: [String: Any]) -> YouTubeShortsPage {
         var ids: [String] = []
+        var videos: [YouTubeVideo] = []
         var seen = Set<String>()
         if let entries = json["entries"] as? [[String: Any]] {
             for entry in entries {
@@ -100,12 +128,49 @@ public enum YouTubeFeedParser: Sendable {
                     at: ["command", "reelWatchEndpoint", "videoId"], in: entry
                 ), seen.insert(id).inserted else { continue }
                 ids.append(id)
+                if let video = shortVideo(fromEntry: entry, videoId: id) {
+                    videos.append(video)
+                }
             }
         }
         let continuation = InnerTubeDecode.string(
             at: ["continuationEndpoint", "continuationCommand", "token"], in: json
         )
-        return YouTubeShortsPage(videoIds: ids, continuation: continuation)
+        return YouTubeShortsPage(videoIds: ids, videos: videos, continuation: continuation)
+    }
+
+    /// `YouTubeVideo` from an entry's embedded `playerResponse`.
+    static func shortVideo(fromEntry entry: [String: Any], videoId: String) -> YouTubeVideo? {
+        guard let player = InnerTubeDecode.dict(
+            at: ["command", "reelWatchEndpoint", "unserializedPrefetchData", "playerResponse"],
+            in: entry
+        ), let details = player["videoDetails"] as? [String: Any] else { return nil }
+
+        let micro = InnerTubeDecode.dict(
+            at: ["microformat", "playerMicroformatRenderer"], in: player
+        )
+        let viewCount = micro.flatMap {
+            InnerTubeDecode.intFromStringOrInt($0["viewCount"])
+        }
+        let likeCount = micro.flatMap {
+            InnerTubeDecode.intFromStringOrInt($0["likeCount"])
+        }
+        let title = (details["title"] as? String) ?? ""
+        guard !title.isEmpty else { return nil }
+
+        return YouTubeVideo(
+            videoId: videoId,
+            title: title,
+            channelTitle: details["author"] as? String,
+            channelId: details["channelId"] as? String,
+            durationSeconds: (details["lengthSeconds"] as? String).flatMap(Int.init),
+            thumbnailURL: InnerTubeDecode.thumbnailURLTolerant(
+                details["thumbnail"] as? [String: Any]
+            ),
+            viewCountText: viewCount.map { $0.formattedViews() },
+            likeCountText: likeCount.map { $0.formatted() },
+            isShort: true
+        )
     }
 
     // MARK: - Continuation

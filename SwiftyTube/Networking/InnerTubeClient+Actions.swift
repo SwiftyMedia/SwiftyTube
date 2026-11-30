@@ -470,14 +470,49 @@ public extension InnerTubeClient {
 
     func subscribe(
         channelId: String,
+        params: String? = nil,
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil
     ) async throws -> [String: Any] {
-        let body: [String: Any] = [
+        // The subscribeEndpoint params minted by the channel page mark the
+        // subscription as notification-enabled; without them
+        // `notification/modify_channel_preference` rejects `.all`/`.personalized`.
+        var resolvedParams = params
+        if resolvedParams == nil {
+            resolvedParams = try? await subscribeParams(channelId: channelId, client: client, locale: locale)
+            if resolvedParams == nil, (client ?? config.defaultClient) != .web {
+                resolvedParams = try? await subscribeParams(channelId: channelId, client: .web, locale: locale)
+            }
+        }
+        var body: [String: Any] = [
             "context": contextDict(client: client, locale: locale),
             "channelIds": [channelId]
         ]
+        if let resolvedParams { body["params"] = resolvedParams }
         return try await post(endpoint: "subscription/subscribe", body: body, client: client)
+    }
+
+    /// `params` from the channel page's `subscribeEndpoint`, or nil when the
+    /// account is already subscribed (the page then only offers unsubscribe).
+    private func subscribeParams(
+        channelId: String,
+        client: YouTubeClient?,
+        locale: YouTubeLocale?
+    ) async throws -> String? {
+        let json = try await browse(browseId: channelId, client: client, locale: locale)
+        var stack: [Any] = [json]
+        while let node = stack.popLast() {
+            if let dict = node as? [String: Any] {
+                if let endpoint = dict["subscribeEndpoint"] as? [String: Any],
+                   let params = endpoint["params"] as? String {
+                    return params
+                }
+                stack.append(contentsOf: dict.values)
+            } else if let array = node as? [Any] {
+                stack.append(contentsOf: array)
+            }
+        }
+        return nil
     }
 
     func unsubscribe(

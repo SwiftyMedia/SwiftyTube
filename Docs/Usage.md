@@ -23,6 +23,20 @@ let auth = try SessionImporter.importSession(from: cookieString)
 await tube.loadState(from: store) // re-call after login/logout; store has 4 getters
 ```
 
+YouTube rotates the `__Secure-*PSIDTS`/`PSIDCC` cookies on mutations. The
+client absorbs `Set-Cookie` rotations into its auth state automatically —
+persist `currentAuth()` again (e.g. on background) so the next launch
+starts from fresh cookies.
+
+If the exported cookies belong to a **non-default account** in a
+multi-login browser profile (the `x-goog-authuser: N` header in devtools is
+not 0), pass its index or mutating endpoints return
+`401 UNAUTHENTICATED`:
+
+```swift
+let auth = try SessionImporter.importSession(from: cookieString, authUserIndex: 1)
+```
+
 ### Webview sign-in
 
 When a session is captured from a WKWebView instead of a pasted cookie
@@ -331,8 +345,22 @@ try await tube.setChannelNotificationPreference(
 ```
 
 Requires an active subscription — calling it on an unsubscribed channel
-fails. `YouTubeNotificationPreference` is `String`-raw-valued and `Codable`
-if you want to persist the choice.
+fails. Subscriptions created through `subscribe(channelId:)` carry the
+server-issued `subscribeEndpoint` params automatically (harvested from the
+channel page), which is what marks them notification-enabled; a bare
+`channelIds`-only subscribe leaves the bell unable to enable `.all` /
+`.personalized`. YouTube occasionally answers the modify endpoint with a
+bare 400 even for freshly minted params; retry later rather than rebuilding
+the request. `YouTubeNotificationPreference` is `String`-raw-valued and
+`Codable` if you want to persist the choice.
+
+Read the current value back from the same menu:
+
+```swift
+let current = try await tube.channelNotificationPreference(
+    videoId: videoOnThatChannel, channelId: channelId, client: .web
+) // .all / .personalized / .none, nil when the bell menu isn't present
+```
 
 ## Play a stream
 

@@ -19,6 +19,11 @@ struct LiveYouTubeConfig: Codable, Sendable {
     /// Defaults to the show from the Trop repro log.
     var podcastBrowseId: String?
 
+    /// `X-Goog-AuthUser` index of the exported account in a multi-login
+    /// browser profile. Required when the cookie belongs to a non-default
+    /// account — mutations return 401 UNAUTHENTICATED without it.
+    var authUser: Int?
+
     static let defaultPodcastBrowseId = "MPSPPLEbAHi3fZpuEyBOPtr158TY-FW7P1l4Fg"
 
     var resolvedPodcastBrowseId: String {

@@ -24,17 +24,54 @@ public actor InnerTubeClient {
 
         let sessionConfig = URLSessionConfiguration.default
         sessionConfig.timeoutIntervalForRequest = config.timeoutSeconds
+        // Private cookie storage: YouTube rotates __Secure-1PSIDTS/3PSIDTS
+        // and friends via Set-Cookie on mutations. URLSession stores them
+        // here automatically; we mirror them back into `auth.cookies` after
+        // each request so the explicit Cookie header stays fresh.
+        sessionConfig.httpCookieStorage = HTTPCookieStorage()
         self.session = URLSession(configuration: sessionConfig)
 
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         self.decoder = decoder
+        seedCookieStorage()
     }
 
     // MARK: - Auth
 
     public func updateAuth(_ auth: AuthState) {
         self.auth = auth
+        seedCookieStorage()
+    }
+
+    /// Rebuilds the private cookie jar from `auth.cookies`. Cookies are
+    /// scoped to `.youtube.com` so they apply to both the music and main
+    /// hosts; the imported cookie string only ever contains the
+    /// youtube.com family.
+    private func seedCookieStorage() {
+        guard let storage = session.configuration.httpCookieStorage else { return }
+        storage.removeCookies(since: .distantPast)
+        for (name, value) in auth.cookies {
+            guard let cookie = HTTPCookie(properties: [
+                .name: name,
+                .value: value,
+                .domain: ".youtube.com",
+                .path: "/"
+            ]) else { continue }
+            storage.setCookie(cookie)
+        }
+    }
+
+    /// Folds cookies the server rotated during `request` back into
+    /// `auth.cookies`, so the next request's explicit Cookie header carries
+    /// the fresh __Secure-*PSIDTS/PSIDCC values.
+    private func absorbRotatedCookies(for request: URLRequest) {
+        guard let storage = session.configuration.httpCookieStorage,
+              let url = request.url,
+              let cookies = storage.cookies(for: url) else { return }
+        for cookie in cookies {
+            auth.cookies[cookie.name] = cookie.value
+        }
     }
 
     public func currentAuth() -> AuthState {
@@ -232,13 +269,15 @@ public actor InnerTubeClient {
                 + " hasAuthUser=\(hasAuthUser) poToken=\(poToken)"
                 + " body=\(Self.bodyDiagnostics(body))"
         )
-        return try await retryPolicy.run(
+        let data = try await retryPolicy.run(
             { try await Self.postOnce(request: request, session: session, requestID: requestID, endpoint: endpoint) },
             isRetryable: Self.isRetryable,
             onRetry: { attempt, error in
                 SwiftyTubeLog.debug("[HTTP][\(requestID)] retry=\(attempt + 1) endpoint=\(endpoint) error=\(error.localizedDescription)")
             }
         )
+        absorbRotatedCookies(for: request)
+        return data
     }
 
     private nonisolated static func postOnce(
@@ -252,9 +291,9 @@ public actor InnerTubeClient {
             SwiftyTubeLog.error("[HTTP][\(requestID)] ← endpoint=\(endpoint) invalid response")
             throw InnerTubeError.invalidResponse
         }
-        let responseHeaders = httpResponse.allHeaderFields.keys.compactMap { $0 as? String }.sorted().joined(separator: ",")
         let status = httpResponse.statusCode
         let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type") ?? "none"
+        let responseHeaders = httpResponse.allHeaderFields.keys.compactMap { $0 as? String }.sorted().joined(separator: ",")
         SwiftyTubeLog.debug(
             "[HTTP][\(requestID)] ← endpoint=\(endpoint) status=\(status)"
                 + " bytes=\(data.count) contentType=\(contentType) headers=[\(responseHeaders)]"

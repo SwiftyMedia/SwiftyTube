@@ -29,6 +29,8 @@ let hints = try await SearchSuggestions.suggest(query: "swi")
 
 Search results take an opaque `params` (from `YouTubeSearchFilter`, upload date,
 duration and sort-order enums) plus a continuation `token` for paging.
+`results.correctedQuery` carries YouTube's spelling suggestion when it
+rewrote the query.
 
 ## Parsing feeds, watch pages and channels
 
@@ -59,10 +61,13 @@ The dedicated Shorts feed (`reel/reel_watch_sequence`) returns just video ids:
 let page = try await tube.shorts()                       // YouTubeShortsPage
 let more = try await tube.shorts(continuation: page.continuation!)
 // page.videoIds — feed each into tube.next / StreamResolver like any video
+// page.videos  — [YouTubeVideo] with title, channel, duration, views, likes
+//                parsed from each entry's embedded player response
 ```
 
 A fresh sequence only holds one Short, so `shorts()` automatically fetches
 and merges the real feed's first continuation when the first page is tiny.
+Only entries carrying `unserializedPrefetchData` produce `videos` rows.
 
 `watch.commentsContinuation` seeds the comments API — loading, sorting,
 replies, voting, posting, editing, deleting and reporting are all documented

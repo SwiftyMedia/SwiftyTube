@@ -72,6 +72,22 @@ public extension InnerTubeClient {
             client: client ?? .web
         )
     }
+
+    /// Reads the channel's current notification preference from the same
+    /// bell menu. Returns nil when the menu isn't in the response (not
+    /// subscribed, or a client that doesn't render it).
+    func channelNotificationPreference(
+        videoId: String,
+        channelId: String,
+        client: YouTubeClient? = nil,
+        locale: YouTubeLocale? = nil
+    ) async throws -> YouTubeNotificationPreference? {
+        // The bell menu only ships on the web watch response.
+        let json = try await next(videoId: videoId, client: .web, locale: locale)
+        return NotificationPreferenceParams.selectedPreference(
+            channelId: channelId, in: json
+        )
+    }
 }
 
 /// Extracts the server-issued `params`/`secondaryParams` for
@@ -84,6 +100,36 @@ enum NotificationPreferenceParams {
     struct Endpoint: Sendable {
         var params: String
         var secondaryParams: String?
+    }
+
+    /// The preference marked `isSelected` in the bell menu, decoded from its
+    /// params. Nil when nothing is selected or the params don't match.
+    static func selectedPreference(
+        channelId: String,
+        in json: [String: Any]
+    ) -> YouTubeNotificationPreference? {
+        var found: YouTubeNotificationPreference?
+        var stack: [Any] = [json]
+        while let node = stack.popLast() {
+            if let dict = node as? [String: Any] {
+                if let item = dict["menuServiceItemRenderer"] as? [String: Any],
+                   item["isSelected"] as? Bool == true,
+                   let params = InnerTubeDecode.string(
+                       at: ["serviceEndpoint", "modifyChannelNotificationPreferenceEndpoint", "params"],
+                       in: item
+                   ),
+                   paramsReferences(params, channelId: channelId),
+                   let index = preferenceIndex(inParams: params),
+                   let preference = YouTubeNotificationPreference(protoIndex: index) {
+                    found = preference
+                    break
+                }
+                stack.append(contentsOf: dict.values)
+            } else if let array = node as? [Any] {
+                stack.append(contentsOf: array)
+            }
+        }
+        return found
     }
 
     /// First endpoint node whose decoded preference index matches

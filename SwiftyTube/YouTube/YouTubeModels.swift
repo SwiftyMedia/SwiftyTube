@@ -129,13 +129,21 @@ public struct YouTubeShelf: Sendable, Hashable, Codable {
     }
 }
 
-/// One page of the Shorts reel sequence: video ids plus the next-page token.
+/// One page of the Shorts reel sequence.
 public struct YouTubeShortsPage: Sendable, Hashable, Codable {
     public var videoIds: [String]
+    /// Per-short metadata parsed from each entry's embedded player response.
+    /// Empty when the response carried no `unserializedPrefetchData`.
+    public var videos: [YouTubeVideo]
     public var continuation: String?
 
-    public init(videoIds: [String] = [], continuation: String? = nil) {
+    public init(
+        videoIds: [String] = [],
+        videos: [YouTubeVideo] = [],
+        continuation: String? = nil
+    ) {
         self.videoIds = videoIds
+        self.videos = videos
         self.continuation = continuation
     }
 }
@@ -147,19 +155,24 @@ public struct YouTubeSearchResults: Sendable, Hashable, Codable {
     public var playlists: [YouTubePlaylist]
     public var estimatedResults: Int?
     public var continuation: String?
+    /// YouTube's spelling/alternate suggestion (`didYouMean` / `showingResultsFor`
+    /// renderers), when it corrected the query.
+    public var correctedQuery: String?
 
     public init(
         videos: [YouTubeVideo] = [],
         channels: [YouTubeChannel] = [],
         playlists: [YouTubePlaylist] = [],
         estimatedResults: Int? = nil,
-        continuation: String? = nil
+        continuation: String? = nil,
+        correctedQuery: String? = nil
     ) {
         self.videos = videos
         self.channels = channels
         self.playlists = playlists
         self.estimatedResults = estimatedResults
         self.continuation = continuation
+        self.correctedQuery = correctedQuery
     }
 }
 

@@ -82,4 +82,48 @@ struct NotificationPreferenceParamsTests {
             ) == nil
         )
     }
+
+    /// Bell-menu shape: `menuServiceItemRenderer` items, `isSelected` marks
+    /// the current preference, params live under `serviceEndpoint`.
+    private func bellFixture(selected selectedParams: String) -> [String: Any] {
+        func item(_ p: String, selected: Bool) -> [String: Any] {
+            [
+                "menuServiceItemRenderer": [
+                    "isSelected": selected,
+                    "serviceEndpoint": [
+                        "modifyChannelNotificationPreferenceEndpoint": ["params": p]
+                    ]
+                ]
+            ]
+        }
+        return ["contents": ["items": [
+            item(allParams, selected: allParams == selectedParams),
+            item(personalizedParams, selected: personalizedParams == selectedParams),
+            item(noneParams, selected: noneParams == selectedParams)
+        ]]]
+    }
+
+    @Test("reads the selected preference from the bell menu")
+    func readsSelected() {
+        #expect(
+            NotificationPreferenceParams.selectedPreference(
+                channelId: channelId, in: bellFixture(selected: allParams)
+            ) == .all
+        )
+        #expect(
+            NotificationPreferenceParams.selectedPreference(
+                channelId: channelId, in: bellFixture(selected: personalizedParams)
+            ) == .personalized
+        )
+        #expect(
+            NotificationPreferenceParams.selectedPreference(
+                channelId: channelId, in: bellFixture(selected: noneParams)
+            ) == YouTubeNotificationPreference.none
+        )
+        #expect(
+            NotificationPreferenceParams.selectedPreference(
+                channelId: "UCother", in: bellFixture(selected: noneParams)
+            ) == nil
+        )
+    }
 }

@@ -78,14 +78,31 @@ struct YouTubeAccountLiveActionsTests {
 
         // Only touch preferences on channels we subscribed ourselves — a
         // pre-existing subscription's real preference is unknown.
+        // The bell menu is a youtube.com feature: the endpoint 400s on the
+        // music.youtube.com host, so run it through a .youtube client.
         if !wasSubscribed {
-            _ = try await mutation {
-                try await client.setChannelNotificationPreference(
-                    videoId: seed.videoId,
-                    channelId: channelId,
-                    preference: .all,
-                    client: .web
-                )
+            let ytClient = InnerTubeClient(config: .youtube, auth: await client.currentAuth())
+            do {
+                _ = try await mutation {
+                    try await ytClient.setChannelNotificationPreference(
+                        videoId: seed.videoId,
+                        channelId: channelId,
+                        preference: .all,
+                        client: .web
+                    )
+                }
+                // The bell menu lags the mutation; poll until it reflects .all.
+                let readBack = await waitFor {
+                    try await ytClient.channelNotificationPreference(
+                        videoId: seed.videoId, channelId: channelId, client: .web
+                    ) == .all
+                }
+                #expect(readBack)
+            } catch {
+                if case InnerTubeError.httpError(_, let data) = error {
+                    print("LIVE ACTIONS seed=\(seed.videoId)/\(channelId) body=\(String(data: data, encoding: .utf8)?.prefix(500) ?? "?")")
+                }
+                Issue.record("setChannelNotificationPreference failed: \(error)")
             }
         }
 

@@ -25,7 +25,8 @@ public enum SessionImportError: Error, LocalizedError, Sendable {
 public enum SessionImporter: Sendable {
     public static func importSession(
         from cookieString: String,
-        dataSyncId: String? = nil
+        dataSyncId: String? = nil,
+        authUserIndex: Int? = nil
     ) throws -> AuthState {
         guard !cookieString.isEmpty else {
             throw SessionImportError.invalidCookie
@@ -35,7 +36,8 @@ public enum SessionImporter: Sendable {
             cookies: cookies,
             sapisid: extractSAPISID(from: cookies),
             visitorData: extractVisitorData(from: cookies),
-            dataSyncId: dataSyncId
+            dataSyncId: dataSyncId,
+            authUserIndex: authUserIndex
         )
     }
 
