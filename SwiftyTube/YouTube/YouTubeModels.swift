@@ -189,6 +189,30 @@ public struct YouTubeChapter: Sendable, Hashable, Codable {
     }
 }
 
+/// One watch-history row: the video plus the `feedback` token that removes it.
+public struct YouTubeHistoryItem: Sendable, Hashable, Codable {
+    public var video: YouTubeVideo
+    /// Token behind the row's "Remove from watch history" menu item.
+    /// Nil when the response didn't carry the overflow sheet.
+    public var removeToken: String?
+
+    public init(video: YouTubeVideo, removeToken: String? = nil) {
+        self.video = video
+        self.removeToken = removeToken
+    }
+}
+
+/// One page of `FEhistory`.
+public struct YouTubeHistoryPage: Sendable, Hashable, Codable {
+    public var items: [YouTubeHistoryItem]
+    public var continuation: String?
+
+    public init(items: [YouTubeHistoryItem] = [], continuation: String? = nil) {
+        self.items = items
+        self.continuation = continuation
+    }
+}
+
 /// Watch-page data from a `/next` call.
 public struct YouTubeWatch: Sendable, Hashable, Codable {
     public var video: YouTubeVideo?

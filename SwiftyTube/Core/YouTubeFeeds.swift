@@ -20,6 +20,8 @@ public enum YouTubeFeeds: Sendable {
     public static let subscriptions = "FEsubscriptions"
     /// Watch history (signed in).
     public static let history = "FEhistory"
+    /// YouTube Music watch history (signed in, `.music` host).
+    public static let musicHistory = "FEmusic_history"
     /// Shorts feed.
     public static let shorts = "FEshorts"
 

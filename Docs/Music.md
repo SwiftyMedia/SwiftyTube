@@ -50,6 +50,12 @@ try await tube.setChannelNotificationPreference(
     videoId: videoOnChannel, channelId: id, preference: .all, client: .web
 )
 let me = try await tube.accountInfo() // name, optional email/handle/avatar/channelId
+
+// Watch history, grouped into date sections ("Today", "Last week", ...)
+let history = try await tube.musicHistory()
+// history.sections[].title / .items[].song (ParsedSong) / .removeToken
+try await tube.removeFromMusicHistory(item)
+try await tube.recordWatch(videoId: id) // mark watched — lands in music history
 ```
 
 `.addVideo(videoId:setVideoId:)`, `.removeVideo(setVideoId:)`, `.renamePlaylist(name:)` build the action dicts. Pair local-then-remote writes with `OptimisticMutation.attemptingRemote(remote, rollback:)`.

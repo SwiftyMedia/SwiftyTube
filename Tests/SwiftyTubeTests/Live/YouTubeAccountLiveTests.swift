@@ -48,6 +48,24 @@ struct YouTubeAccountLiveTests {
         }
     }
 
+    @Test("Watch history lists rows with remove tokens")
+    func watchHistory() async throws {
+        let (client, _) = try await session()
+        // FEhistory is a main-YouTube surface; the session client is .music.
+        let ytClient = InnerTubeClient(config: .youtube, auth: await client.currentAuth())
+        let page = try await ytClient.history(client: .web)
+        #expect(!page.items.isEmpty)
+        #expect(page.items.contains { $0.removeToken != nil })
+    }
+
+    @Test("Music history lists date sections with remove tokens")
+    func musicWatchHistory() async throws {
+        let (client, _) = try await session()
+        let page = try await client.musicHistory()
+        #expect(!page.sections.isEmpty)
+        #expect(page.sections.contains { $0.items.contains { $0.removeToken != nil } })
+    }
+
     @Test("Podcast subscribe/unsubscribe round trip saves and removes the show")
     func podcastRoundTrip() async throws {
         let (client, config) = try await session()
@@ -138,5 +156,41 @@ struct YouTubeAccountLiveTests {
             }
         }
         return found
+    }
+}
+
+extension YouTubeAccountLiveTests {
+    @Test("recordWatch round trip on 14yCOYIHTBY")
+    func recordWatchRoundTrip() async throws {
+        let (client, _) = try await session()
+        let ytClient = InnerTubeClient(config: .youtube, auth: await client.currentAuth())
+        let videoId = "14yCOYIHTBY"
+
+        var page = try await ytClient.history(client: .web)
+        var hit = page.items.first { $0.video.videoId == videoId }
+        if hit == nil {
+            try await ytClient.recordWatch(videoId: videoId, client: .web)
+            try await Task.sleep(for: .seconds(5))
+            page = try await ytClient.history(client: .web)
+            hit = page.items.first { $0.video.videoId == videoId }
+        }
+        guard var hit else {
+            Issue.record("\(videoId) still missing after recordWatch")
+            return
+        }
+        print("pre: \(hit.video.title) token=\(hit.removeToken != nil)")
+
+        // full cycle: remove -> recordWatch -> back in history
+        try await ytClient.removeFromHistory(hit, client: .web)
+        try await Task.sleep(for: .seconds(3))
+        page = try await ytClient.history(client: .web)
+        print("after remove: hit=\(page.items.contains { $0.video.videoId == videoId })")
+
+        try await ytClient.recordWatch(videoId: videoId, client: .web)
+        try await Task.sleep(for: .seconds(5))
+        page = try await ytClient.history(client: .web)
+        hit = try #require(page.items.first { $0.video.videoId == videoId })
+        print("after recordWatch: \(hit.video.title) token=\(hit.removeToken != nil)")
+        #expect(hit.removeToken != nil)
     }
 }

@@ -15,6 +15,7 @@ Feeds, channel tabs and search filters are just browse ids / `params`:
 let home = try await tube.browse(browseId: YouTubeFeeds.home)      // or .trending
 let shorts = try await tube.browse(browseId: YouTubeFeeds.shorts)
 let subs = try await tube.browse(browseId: YouTubeFeeds.subscriptions)
+let historyJSON = try await tube.browse(browseId: YouTubeFeeds.history) // signed in only
 let liked = try await tube.browse(browseId: YouTubeFeeds.playlistBrowseId(YouTubeFeeds.likedVideosPlaylistId))
 let more = try await tube.search(query: "swift", params: YouTubeSearchFilter.video.rawValue)
 let page2 = try await tube.search(query: "swift", continuation: token)
@@ -51,6 +52,19 @@ let page = YouTubeChannelParser.channelPage(in: try await tube.browse(browseId: 
 
 // Paging: feed the token back into the same call.
 let page2 = YouTubeFeedParser.searchResults(in: try await tube.search(query: "swift", continuation: token))
+```
+
+Watch history has a typed wrapper (main-YouTube host only — pass a
+`.youtube`-config client):
+
+```swift
+let page = try await tube.history()                    // YouTubeHistoryPage
+// page.items — [YouTubeHistoryItem]: .video + .removeToken
+// page.continuation — feed back into history(continuation:)
+try await tube.removeFromHistory(item)                  // one row's feedback token
+try await tube.recordWatch(videoId: id)                 // mark watched, no playback
+// recordWatch uses the same client for /player + beacon — pass .web/.webRemix;
+// mobile-client stats URLs are accepted but never recorded.
 ```
 
 Shorts come through the same parsers as `YouTubeFeedParser.videos` with `isShort` set.

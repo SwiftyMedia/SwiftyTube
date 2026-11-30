@@ -535,6 +535,16 @@ public extension InnerTubeClient {
         client: YouTubeClient? = nil
     ) async throws {
         let client = client ?? config.defaultClient
+        // Stats URLs come back on the `s.` host; canonicalize to this
+        // client's service host — beacons sent to `s.` with web
+        // Origin/Referer headers are accepted (204) but not recorded.
+        var trackingUrl = trackingUrl
+        if var components = URLComponents(string: trackingUrl),
+           components.host?.hasPrefix("s.") == true,
+           let serviceHost = URLComponents(string: config.service.origin)?.host {
+            components.host = serviceHost
+            trackingUrl = components.url?.absoluteString ?? trackingUrl
+        }
         guard let request = RequestBuilder.buildPlaybackTrackingRequest(
             config: config,
             trackingUrl: trackingUrl,
