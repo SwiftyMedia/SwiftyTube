@@ -165,7 +165,7 @@ public extension InnerTubeClient {
         return true
     }
 
-    /// Fetches account info (name, email, profile picture).
+    /// Account menu info — name plus optional email, handle, avatar, channelId.
     func accountInfo(
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil

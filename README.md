@@ -39,7 +39,9 @@ tokens) — see [Docs/Usage.md "Webview sign-in"](Docs/Usage.md#webview-sign-in)
 
 ## What it covers
 
-Transport (`browse`/`search`/`next`/`player`, likes, playlists, subs), comments (load, sort, replies, vote, post, edit, delete, report), stream resolution (format scoring, 9-client fallback, validation, caches), cipher (player.js, deobfuscation, n-transform, self-healing configs), PoToken minting, session import, Keychain helper. YouTube support (browse ids, search filters, suggestions, and `YouTubeFeedParser`/`YouTubeWatchParser`/`YouTubeChannelParser`/`YouTubeTranscript` for feeds, watch pages, channel tabs and captions). Details with examples: [Docs/Usage](Docs/Usage.md), [Music](Docs/Music.md), [YouTube](Docs/YouTube.md).
+Transport (`browse`/`search`/`next`/`player`), likes, playlists, subscriptions, channel notification preferences, comments (load, sort, replies, vote, post, edit, delete, report), podcasts and albums, stream resolution (format scoring, 9-client fallback, validation, caches), cipher (player.js, deobfuscation, n-transform, self-healing configs), PoToken minting, session import, Keychain helper, library sync. YouTube support (feeds, Shorts, search filters, suggestions, `YouTubeFeedParser`/`YouTubeWatchParser`/`YouTubeChannelParser`/`YouTubeTranscript`). Details with examples: [Docs/Usage](Docs/Usage.md), [Music](Docs/Music.md), [YouTube](Docs/YouTube.md).
+
+Authenticated live tests live in `Tests/SwiftyTubeTests/Live/` — they run only when `.live-tests/live-config.json` (gitignored) contains a cookie string or `YOUTUBE_LIVE_COOKIE` is set.
 
 ## What apps own
 

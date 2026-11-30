@@ -53,6 +53,17 @@ let page2 = YouTubeFeedParser.searchResults(in: try await tube.search(query: "sw
 
 Shorts come through the same parsers as `YouTubeFeedParser.videos` with `isShort` set.
 
+The dedicated Shorts feed (`reel/reel_watch_sequence`) returns just video ids:
+
+```swift
+let page = try await tube.shorts()                       // YouTubeShortsPage
+let more = try await tube.shorts(continuation: page.continuation!)
+// page.videoIds — feed each into tube.next / StreamResolver like any video
+```
+
+A fresh sequence only holds one Short, so `shorts()` automatically fetches
+and merges the real feed's first continuation when the first page is tiny.
+
 `watch.commentsContinuation` seeds the comments API — loading, sorting,
 replies, voting, posting, editing, deleting and reporting are all documented
 in [Usage → Comments](Usage.md#comments).

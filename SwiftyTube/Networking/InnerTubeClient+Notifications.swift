@@ -7,14 +7,16 @@
 
 import Foundation
 
-/// Per-channel notification level, matching YouTube's subscription bell
-/// options. `protoIndex` is the value inside the `NotificationPreferences`
-/// protobuf sent to `notification/modify_channel_preference`.
+/// Per-channel notification level, matching YouTube's subscription bell.
+/// `params` for `notification/modify_channel_preference` are server-issued —
+/// see `NotificationPreferenceParams`.
 public enum YouTubeNotificationPreference: String, Sendable, Codable, CaseIterable {
     case all
     case personalized
     case none
 
+    /// Index inside the server-issued `Preference` protobuf
+    /// (`12 02 08 <index>`).
     var protoIndex: Int {
         switch self {
         case .personalized: return 1
@@ -22,90 +24,120 @@ public enum YouTubeNotificationPreference: String, Sendable, Codable, CaseIterab
         case .none: return 3
         }
     }
+
+    /// Maps a decoded `Preference.index` back to a preference.
+    init?(protoIndex: Int) {
+        switch protoIndex {
+        case 1: self = .personalized
+        case 2: self = .all
+        case 3: self = .none
+        default: return nil
+        }
+    }
 }
 
 public extension InnerTubeClient {
-    /// Sets how often the account is notified about a subscribed channel's
-    /// uploads. Only works for channels the account is subscribed to.
+    /// Sets how often the account is notified about a subscribed channel.
+    /// `videoId` must belong to `channelId` — it comes from the watch page
+    /// the bell menu is rendered on.
+    ///
+    /// The endpoint's `params` are minted by the web `/next` response: this
+    /// fetches it, finds the `ModifyChannelNotificationPreferenceEndpoint`
+    /// for the requested preference, and echoes its params back.
     func setChannelNotificationPreference(
+        videoId: String,
         channelId: String,
         preference: YouTubeNotificationPreference,
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil
     ) async throws -> [String: Any] {
-        let body: [String: Any] = [
-            "context": contextDict(client: client, locale: locale),
-            "params": NotificationPreferenceParams.encode(
-                channelId: channelId,
-                preference: preference
-            )
+        // The bell menu only ships on the web watch response.
+        let json = try await next(videoId: videoId, client: .web, locale: locale)
+        guard let endpoint = NotificationPreferenceParams.endpoint(
+            for: preference, channelId: channelId, in: json
+        ) else {
+            throw InnerTubeError.decodingFailed
+        }
+
+        var body: [String: Any] = [
+            "context": contextDict(client: client ?? .web, locale: locale),
+            "params": endpoint.params
         ]
+        if let secondary = endpoint.secondaryParams {
+            body["secondaryParams"] = secondary
+        }
         return try await post(
             endpoint: "notification/modify_channel_preference",
             body: body,
-            client: client
+            client: client ?? .web
         )
     }
 }
 
-/// Encodes the `NotificationPreferences` protobuf used by
-/// `notification/modify_channel_preference`:
+/// Extracts the server-issued `params`/`secondaryParams` for
+/// `notification/modify_channel_preference` from a `/next` response.
 ///
-/// ```proto
-/// message NotificationPreferences {
-///   string channel_id = 1;
-///   message Preference { int32 index = 1; }
-///   Preference pref_id = 2;
-///   optional int32 number_0 = 3;  // always 0
-///   optional int32 number_1 = 4;  // always 4
-/// }
-/// ```
+/// YouTube rejects client-built protobufs here — each bell menu item
+/// carries a `ModifyChannelNotificationPreferenceEndpoint` node whose
+/// `params` embed the channel id, watch video id, and preference index.
 enum NotificationPreferenceParams {
-    static func encode(channelId: String, preference: YouTubeNotificationPreference) -> String {
-        var bytes: [UInt8] = []
-
-        // field 1: channel_id
-        appendTag(&bytes, field: 1, wireType: 2)
-        appendLengthDelimited(&bytes, Array(channelId.utf8))
-
-        // field 2: pref_id { index }
-        var inner: [UInt8] = [0x08] // field 1, varint
-        appendVarint(&inner, UInt64(preference.protoIndex))
-        appendTag(&bytes, field: 2, wireType: 2)
-        appendLengthDelimited(&bytes, inner)
-
-        // field 3: number_0 = 0, field 4: number_1 = 4 (explicit presence)
-        bytes.append(contentsOf: [0x18, 0x00])
-        bytes.append(contentsOf: [0x20, 0x04])
-
-        return percentEncodedBase64(bytes)
+    struct Endpoint: Sendable {
+        var params: String
+        var secondaryParams: String?
     }
 
-    private static func appendTag(_ bytes: inout [UInt8], field: Int, wireType: Int) {
-        appendVarint(&bytes, UInt64(field << 3 | wireType))
-    }
-
-    private static func appendLengthDelimited(_ bytes: inout [UInt8], _ payload: [UInt8]) {
-        appendVarint(&bytes, UInt64(payload.count))
-        bytes.append(contentsOf: payload)
-    }
-
-    private static func appendVarint(_ bytes: inout [UInt8], _ value: UInt64) {
-        var value = value
-        while value >= 0x80 {
-            bytes.append(UInt8(value & 0x7F) | 0x80)
-            value >>= 7
+    /// First endpoint node whose decoded preference index matches
+    /// `preference` and whose params reference `channelId`.
+    static func endpoint(
+        for preference: YouTubeNotificationPreference,
+        channelId: String,
+        in json: [String: Any]
+    ) -> Endpoint? {
+        var found: Endpoint?
+        var stack: [Any] = [json]
+        while let node = stack.popLast() {
+            if let dict = node as? [String: Any] {
+                if let endpoint = dict["modifyChannelNotificationPreferenceEndpoint"] as? [String: Any],
+                   let params = endpoint["params"] as? String,
+                   preferenceIndex(inParams: params) == preference.protoIndex,
+                   paramsReferences(params, channelId: channelId) {
+                    found = Endpoint(
+                        params: params,
+                        secondaryParams: endpoint["secondaryParams"] as? String
+                    )
+                    break
+                }
+                stack.append(contentsOf: dict.values)
+            } else if let array = node as? [Any] {
+                stack.append(contentsOf: array)
+            }
         }
-        bytes.append(UInt8(value))
+        return found
     }
 
-    /// YouTube.js percent-encodes the base64 params the same way
-    /// `encodeURIComponent` does; `+`, `/` and `=` must not survive raw.
-    private static func percentEncodedBase64(_ bytes: [UInt8]) -> String {
-        let base64 = Data(bytes).base64EncodedString()
-        let allowed = CharacterSet(
-            charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()"
-        )
-        return base64.addingPercentEncoding(withAllowedCharacters: allowed) ?? base64
+    /// Decodes `Preference.index` from the params blob. Wire layout:
+    /// `… 12 02 08 <index> …` (field 2, length-delimited `Preference`).
+    static func preferenceIndex(inParams params: String) -> Int? {
+        guard let bytes = decodedBytes(params) else { return nil }
+        for i in 0..<(bytes.count - 3) {
+            if bytes[i] == 0x12, bytes[i + 1] == 0x02,
+               bytes[i + 2] == 0x08, bytes[i + 3] >= 1, bytes[i + 3] <= 3 {
+                return Int(bytes[i + 3])
+            }
+        }
+        return nil
+    }
+
+    /// The params embed the channel id as a length-delimited field-1 string.
+    private static func paramsReferences(_ params: String, channelId: String) -> Bool {
+        let unescaped = params.removingPercentEncoding ?? params
+        guard let data = Data(base64Encoded: unescaped) else { return false }
+        return data.range(of: Data(channelId.utf8)) != nil
+    }
+
+    private static func decodedBytes(_ params: String) -> [UInt8]? {
+        let unescaped = params.removingPercentEncoding ?? params
+        guard let data = Data(base64Encoded: unescaped) else { return nil }
+        return [UInt8](data)
     }
 }

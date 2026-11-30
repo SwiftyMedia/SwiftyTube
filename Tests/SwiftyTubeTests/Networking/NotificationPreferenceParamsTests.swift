@@ -12,53 +12,74 @@ import Testing
 
 @Suite("Notification preference params")
 struct NotificationPreferenceParamsTests {
-    /// Percent-decodes then base64-decodes the params payload back into the
-    /// protobuf bytes.
-    private func decode(_ params: String) throws -> [UInt8] {
-        let unescaped = params.removingPercentEncoding ?? params
-        let data = try #require(Data(base64Encoded: unescaped))
-        return [UInt8](data)
+    /// Real `params` blobs captured from a `/next` watch response — one per
+    /// bell menu option, in All / Personalized / None order.
+    private let allParams = "ChhVQ1pYRFhEcThfd3ZwVDl5MDRVYUQ4dEESAggCGAAgBFITCgIIAxILZ3I4RnpDUGNadFkYAA%3D%3D"
+    private let personalizedParams = "ChhVQ1pYRFhEcThfd3ZwVDl5MDRVYUQ4dEESAggBGAAgBFITCgIIAxILZ3I4RnpDUGNadFkYAA%3D%3D"
+    private let noneParams = "ChhVQ1pYRFhEcThfd3ZwVDl5MDRVYUQ4dEESAggDGAAgBFITCgIIAxILZ3I4RnpDUGNadFkYAA%3D%3D"
+    private let channelId = "UCZXDXDq8_wvpT9y04UaD8tA"
+
+    private func fixture(_ params: [String]) -> [String: Any] {
+        [
+            "contents": [
+                "items": params.map { p in
+                    [
+                        "menuServiceItemRenderer": [
+                            "defaultServiceEndpoint": [
+                                "modifyChannelNotificationPreferenceEndpoint": [
+                                    "params": p
+                                ]
+                            ]
+                        ]
+                    ]
+                }
+            ]
+        ]
     }
 
-    @Test("encodes channel id and preference index")
-    func encodesPreference() throws {
-        let params = NotificationPreferenceParams.encode(
-            channelId: "UC123",
-            preference: .all
-        )
-        let bytes = try decode(params)
-
-        // field 1 (channel_id): tag 0x0A, length 5, "UC123"
-        #expect(Array(bytes.prefix(7)) == [0x0A, 0x05] + Array("UC123".utf8))
-
-        // field 2 (pref_id): tag 0x12, len 2, { 0x08, index }
-        let prefStart = 7
-        #expect(bytes[prefStart] == 0x12)
-        #expect(bytes[prefStart + 1] == 0x02)
-        #expect(bytes[prefStart + 2] == 0x08)
-        #expect(bytes[prefStart + 3] == 0x02) // ALL = 2
-
-        // fields 3 and 4: number_0 = 0, number_1 = 4
-        #expect(bytes[prefStart + 4] == 0x18)
-        #expect(bytes[prefStart + 5] == 0x00)
-        #expect(bytes[prefStart + 6] == 0x20)
-        #expect(bytes[prefStart + 7] == 0x04)
+    @Test("decodes preference index from server params")
+    func decodesIndex() {
+        #expect(NotificationPreferenceParams.preferenceIndex(inParams: allParams) == 2)
+        #expect(NotificationPreferenceParams.preferenceIndex(inParams: personalizedParams) == 1)
+        #expect(NotificationPreferenceParams.preferenceIndex(inParams: noneParams) == 3)
+        #expect(NotificationPreferenceParams.preferenceIndex(inParams: "!!!") == nil)
     }
 
-    @Test("maps preferences to proto indices")
+    @Test("maps proto indices to preferences")
     func protoIndices() {
-        #expect(YouTubeNotificationPreference.personalized.protoIndex == 1)
-        #expect(YouTubeNotificationPreference.all.protoIndex == 2)
-        #expect(YouTubeNotificationPreference.none.protoIndex == 3)
+        #expect(YouTubeNotificationPreference(protoIndex: 1) == .personalized)
+        #expect(YouTubeNotificationPreference(protoIndex: 2) == .all)
+        #expect(YouTubeNotificationPreference(protoIndex: 3) == YouTubeNotificationPreference.none)
+        #expect(YouTubeNotificationPreference(protoIndex: 9) == nil)
     }
 
-    @Test("percent-encodes base64 specials")
-    func percentEncodes() throws {
-        let params = NotificationPreferenceParams.encode(
-            channelId: "UC123",
-            preference: .personalized
+    @Test("picks the endpoint matching the requested preference")
+    func picksEndpoint() {
+        let json = fixture([allParams, personalizedParams, noneParams])
+        #expect(
+            NotificationPreferenceParams.endpoint(
+                for: .all, channelId: channelId, in: json
+            )?.params == allParams
         )
-        // A raw '+' or '=' would break the params string for some transports.
-        #expect(!params.contains("+"))
+        #expect(
+            NotificationPreferenceParams.endpoint(
+                for: .personalized, channelId: channelId, in: json
+            )?.params == personalizedParams
+        )
+        #expect(
+            NotificationPreferenceParams.endpoint(
+                for: .none, channelId: channelId, in: json
+            )?.params == noneParams
+        )
+    }
+
+    @Test("rejects params for a different channel")
+    func rejectsOtherChannel() {
+        let json = fixture([allParams])
+        #expect(
+            NotificationPreferenceParams.endpoint(
+                for: .all, channelId: "UCother", in: json
+            ) == nil
+        )
     }
 }

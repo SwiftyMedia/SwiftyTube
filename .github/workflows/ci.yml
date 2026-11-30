@@ -20,4 +20,5 @@ jobs:
           swift test
           --skip "InnerTubeLiveTests"
           --skip "YouTubeParserLiveTests"
+          --skip "YouTubeAccountLiveTests"
           --skip "StreamingTests/(liveDuration|liveResolveHandler)"

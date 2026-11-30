@@ -35,7 +35,9 @@ let items = try await tube.paginate(
 ```swift
 try await tube.like(videoId: id)
 try await tube.unlike(videoId: id)
+try await tube.dislike(videoId: id)
 try await tube.feedback(tokens: [token]) // library add/remove
+try await tube.ratePlaylist(playlistId: id, rating: "LIKE") // save album/podcast to library
 try await tube.editPlaylist(
     playlistId: id,
     actions: PlaylistEditAction.dictionaries([.addVideo(videoId: id)])
@@ -44,10 +46,58 @@ try await tube.createPlaylist(title: "Gym")
 try await tube.deletePlaylist(playlistId: id)
 try await tube.subscribe(channelId: id)
 try await tube.unsubscribe(channelId: id)
-let me = try await tube.accountInfo() // name, email, avatar
+try await tube.setChannelNotificationPreference(
+    videoId: videoOnChannel, channelId: id, preference: .all, client: .web
+)
+let me = try await tube.accountInfo() // name, optional email/handle/avatar/channelId
 ```
 
 `.addVideo(videoId:setVideoId:)`, `.removeVideo(setVideoId:)`, `.renamePlaylist(name:)` build the action dicts. Pair local-then-remote writes with `OptimisticMutation.attemptingRemote(remote, rollback:)`.
+
+## Playlists, albums, artists, podcasts
+
+`MutationService` wraps the mutations above with local-store bookkeeping and
+optimistic rollback — use it instead of the raw calls when you have a
+`LibrarySyncStore`:
+
+```swift
+let mutations = MutationService(client: tube, store: store)
+
+try await mutations.likeSong(videoId: id) / .unlikeSong(videoId: id)
+try await mutations.addToPlaylist(playlistId: id, songId: videoId, setVideoId: setVideoId)
+try await mutations.removeFromPlaylist(playlistId: id, songId: videoId, setVideoId: setVideoId)
+_ = try await mutations.createPlaylist(title: "Gym")   // returns playlistId
+try await mutations.deletePlaylist(playlistId: id)
+try await mutations.renamePlaylist(playlistId: id, newName: "Run")
+
+try await mutations.saveAlbum(browseId: albumBrowseId, title: "...", thumbnailUrl: url)
+try await mutations.unsaveAlbum(browseId: albumBrowseId)
+try await mutations.subscribeArtist(channelId: channelId, artistId: artistBrowseId)
+try await mutations.unsubscribeArtist(channelId: channelId, artistId: artistBrowseId)
+
+try await mutations.subscribePodcast(browseId: "MPSP…", name: "Show Name")
+try await mutations.unsubscribePodcast(browseId: "MPSP…")
+```
+
+Notes:
+
+- **Albums** save by rating the album's backing `OLAK…` playlist — the
+  playlist id is resolved from the album page automatically.
+- **Podcasts** are library playlists, not channels: subscribe rates the
+  show's `PL…` playlist (`MPSP…` browse id embeds it). `subscription/subscribe`
+  rejects show ids.
+- **Artists** subscribe through the artist's `UC…` channel id.
+
+`LibrarySyncService` reads the same shelves back:
+`syncLikedSongs` / `syncLikedPlaylists` / `syncSavedAlbums` /
+`syncSubscribedArtists` / `syncSubscribedPodcasts` each return the remote id
+set, and `syncAll(options:)` merges everything in one pass.
+
+`RegionalCharts.trendingPlaylistId(country: "US", using: tube)` resolves a
+region's charts playlist from `FEmusic_charts`.
+
+`YouTubeMusicArtistParser.biography(in:)` pulls an artist page's bio text;
+`ArtistCredits.parse(runs:)` splits byline runs into `(name, browseId)` pairs.
 
 ## Library sync
 

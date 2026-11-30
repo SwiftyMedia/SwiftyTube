@@ -7,13 +7,38 @@
 
 import Foundation
 
+/// The one playlist-rating call podcast mutations need. Extracted so tests can
+/// assert the endpoint choice (podcasts are library playlists, not channels)
+/// without touching the network.
+protocol PodcastRatingTransport: Sendable {
+    func ratePodcastPlaylist(playlistId: String, rating: String) async throws -> [String: Any]
+}
+
+extension InnerTubeClient: PodcastRatingTransport {
+    func ratePodcastPlaylist(playlistId: String, rating: String) async throws -> [String: Any] {
+        try await ratePlaylist(playlistId: playlistId, rating: rating, client: nil, locale: nil)
+    }
+}
+
 public actor MutationService {
     private let client: InnerTubeClient
     private let store: any LibrarySyncStore
+    private let podcastRater: any PodcastRatingTransport
 
     public init(client: InnerTubeClient, store: any LibrarySyncStore) {
         self.client = client
         self.store = store
+        self.podcastRater = client
+    }
+
+    init(
+        client: InnerTubeClient,
+        store: any LibrarySyncStore,
+        podcastRater: any PodcastRatingTransport
+    ) {
+        self.client = client
+        self.store = store
+        self.podcastRater = podcastRater
     }
 
     private func emptySong(id: String, liked: Bool, addToken: String = "") -> SyncSong {
@@ -386,39 +411,88 @@ public actor MutationService {
         )
     }
 
-    // MARK: - Album playlist resolution
+    // MARK: - Playlist resolution (albums / podcasts)
+
+    /// First `likeEndpoint.target.playlistId` found anywhere in the JSON.
+    /// Album detail pages target `OLAK…` playlists; podcast shows target the
+    /// show's `PL…` playlist. Episodes use `videoId` targets, so they are
+    /// skipped naturally.
+    static func likeEndpointPlaylistId(in value: Any) -> String? {
+        var stack: [Any] = [value]
+        while let node = stack.popLast() {
+            if let dict = node as? [String: Any] {
+                if let like = dict["likeEndpoint"] as? [String: Any],
+                   let target = like["target"] as? [String: Any],
+                   let pid = target["playlistId"] as? String, !pid.isEmpty {
+                    return pid
+                }
+                stack.append(contentsOf: dict.values)
+            } else if let array = node as? [Any] {
+                stack.append(contentsOf: array)
+            }
+        }
+        return nil
+    }
+
+    /// The playlist id in the page's canonical/applink URLs (`?list=…`).
+    static func canonicalPlaylistId(in json: [String: Any]) -> String? {
+        guard let microformat = json["microformat"] as? [String: Any],
+              let renderer = microformat["microformatDataRenderer"] as? [String: Any] else {
+            return nil
+        }
+        for key in ["urlCanonical", "urlApplinksWeb", "urlApplinksIos", "urlApplinksAndroid"] {
+            guard let url = renderer[key] as? String,
+                  let components = URLComponents(string: url),
+                  let list = components.queryItems?.first(where: { $0.name == "list" })?.value,
+                  !list.isEmpty else { continue }
+            return list
+        }
+        return nil
+    }
 
     private func albumPlaylistId(browseId: String) async throws -> String? {
         let json = try await client.browse(browseId: browseId)
-        var found: String?
-        func walk(_ value: Any) {
-            if found != nil { return }
-            if let dict = value as? [String: Any] {
-                if let like = dict["likeEndpoint"] as? [String: Any],
-                   let target = like["target"] as? [String: Any],
-                   let pid = target["playlistId"] as? String, pid.hasPrefix("OLAK") {
-                    found = pid
-                    return
-                }
-                for nested in dict.values { walk(nested) }
-            } else if let array = value as? [Any] {
-                for nested in array { walk(nested) }
-            }
+        if let pid = Self.likeEndpointPlaylistId(in: json), pid.hasPrefix("OLAK") {
+            return pid
         }
-        walk(json)
-        if found == nil,
-           let microformat = json["microformat"] as? [String: Any],
-           let mfRenderer = microformat["microformatDataRenderer"] as? [String: Any],
-           let url = mfRenderer["urlCanonical"] as? String,
-           let components = URLComponents(string: url),
-           let list = components.queryItems?.first(where: { $0.name == "list" })?.value,
-           list.hasPrefix("OLAK") {
-            found = list
+        if let pid = Self.canonicalPlaylistId(in: json), pid.hasPrefix("OLAK") {
+            return pid
         }
-        return found
+        return nil
     }
 
     // MARK: - Podcasts
+
+    /// Podcast subscribe = rating the show's backing playlist. The browse id
+    /// embeds it (`MPSP` + `PL…`); `subscription/subscribe` rejects show ids
+    /// with 400 INVALID_ARGUMENT.
+    static func podcastPlaylistId(fromBrowseId browseId: String) -> String? {
+        guard browseId.hasPrefix("MPSP") else { return nil }
+        let remainder = browseId.dropFirst(4)
+        if remainder.hasPrefix("PL") { return String(remainder) }
+        if remainder.hasPrefix("L") { return "P" + remainder }
+        return nil
+    }
+
+    /// Fallback for non-canonical browse ids: read the show's save-toggle
+    /// `likeEndpoint` or canonical playlist URL from a browse response.
+    static func podcastPlaylistId(in json: [String: Any]) -> String? {
+        if let pid = likeEndpointPlaylistId(in: json), pid.hasPrefix("PL") {
+            return pid
+        }
+        if let pid = canonicalPlaylistId(in: json), pid.hasPrefix("PL") {
+            return pid
+        }
+        return nil
+    }
+
+    private func podcastPlaylistId(browseId: String) async throws -> String? {
+        if let direct = Self.podcastPlaylistId(fromBrowseId: browseId) {
+            return direct
+        }
+        let json = try await client.browse(browseId: browseId)
+        return Self.podcastPlaylistId(in: json)
+    }
 
     public func subscribePodcast(
         browseId: String,
@@ -427,6 +501,7 @@ public actor MutationService {
         channelId: String? = nil,
         feedbackToken: String? = nil
     ) async throws {
+        _ = channelId // Podcasts are library playlists, not channel subscriptions.
         if var existing = try await store.fetchPodcast(id: browseId) {
             existing.subscribedAt = Date()
             if !name.isEmpty { existing.name = name }
@@ -441,17 +516,24 @@ public actor MutationService {
             )
             try await store.savePodcast(entity)
         }
-        if feedbackToken == nil {
-            let channel = channelId ?? browseId
-            if !channel.isEmpty {
-                // Best-effort remote subscribe; podcast channels share the subscription endpoint.
-                _ = try? await client.subscribe(channelId: channel)
-            }
+        if let token = feedbackToken, !token.isEmpty {
+            try await OptimisticMutation.attemptingRemote(
+                { _ = try await self.client.feedback(tokens: [token]) },
+                rollback: {
+                    if var restored = try? await self.store.fetchPodcast(id: browseId) {
+                        restored.subscribedAt = nil
+                        try? await self.store.savePodcast(restored)
+                    }
+                }
+            )
             return
         }
-        guard let token = feedbackToken, !token.isEmpty else { return }
+        guard let playlistId = try await podcastPlaylistId(browseId: browseId) else {
+            throw NSError(domain: "MutationService", code: -2,
+                          userInfo: [NSLocalizedDescriptionKey: "Podcast playlist not found for \(browseId)"])
+        }
         try await OptimisticMutation.attemptingRemote(
-            { _ = try await self.client.feedback(tokens: [token]) },
+            { _ = try await self.podcastRater.ratePodcastPlaylist(playlistId: playlistId, rating: "LIKE") },
             rollback: {
                 if var restored = try? await self.store.fetchPodcast(id: browseId) {
                     restored.subscribedAt = nil
@@ -462,23 +544,32 @@ public actor MutationService {
     }
 
     public func unsubscribePodcast(browseId: String, channelId: String? = nil, feedbackToken: String? = nil) async throws {
+        _ = channelId
         if var existing = try await store.fetchPodcast(id: browseId) {
             existing.subscribedAt = nil
             try await store.savePodcast(existing)
         }
-        if feedbackToken == nil {
-            let channel = channelId ?? browseId
-            if !channel.isEmpty {
-                _ = try? await client.unsubscribe(channelId: channel)
-            }
+        if let token = feedbackToken, !token.isEmpty {
+            try await OptimisticMutation.attemptingRemote(
+                { _ = try await self.client.feedback(tokens: [token]) },
+                rollback: {
+                    if var restored = try? await self.store.fetchPodcast(id: browseId) {
+                        restored.subscribedAt = restored.subscribedAt ?? Date()
+                        try? await self.store.savePodcast(restored)
+                    }
+                }
+            )
             return
         }
-        guard let token = feedbackToken, !token.isEmpty else { return }
+        guard let playlistId = try await podcastPlaylistId(browseId: browseId) else {
+            throw NSError(domain: "MutationService", code: -2,
+                          userInfo: [NSLocalizedDescriptionKey: "Podcast playlist not found for \(browseId)"])
+        }
         try await OptimisticMutation.attemptingRemote(
-            { _ = try await self.client.feedback(tokens: [token]) },
+            { _ = try await self.podcastRater.ratePodcastPlaylist(playlistId: playlistId, rating: "INDIFFERENT") },
             rollback: {
                 if var restored = try? await self.store.fetchPodcast(id: browseId) {
-                    restored.subscribedAt = restored.subscribedAt ?? Date()
+                    restored.subscribedAt = Date()
                     try? await self.store.savePodcast(restored)
                 }
             }

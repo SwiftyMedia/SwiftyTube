@@ -5,3 +5,9 @@ xcuserdata/
 DerivedData/
 .swiftpm/configuration/registries.json
 .swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+
+# Local live-account test credentials + harvested cookies
+.live-config.json
+
+.live-tests/
+live-config.json

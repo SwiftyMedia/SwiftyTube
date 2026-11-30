@@ -313,6 +313,27 @@ if let newState = update.flowState {
 The panel call works signed-out (YouTube gates the submission server-side and
 answers the first `/flow` with a toast instead).
 
+## Channel notifications
+
+The subscription bell's per-channel preference (all / personalized / none)
+lives behind `notification/modify_channel_preference`. Its `params` are
+server-issued per (channel, video, preference) — the client can't build them —
+so the call fetches the web `/next` for a video on that channel, lifts the
+matching endpoint out of the bell menu, and echoes it back:
+
+```swift
+try await tube.setChannelNotificationPreference(
+    videoId: videoOnThatChannel,   // any video by the channel
+    channelId: channelId,
+    preference: .all,              // .personalized / .none
+    client: .web                   // the bell menu only ships on web
+)
+```
+
+Requires an active subscription — calling it on an unsubscribed channel
+fails. `YouTubeNotificationPreference` is `String`-raw-valued and `Codable`
+if you want to persist the choice.
+
 ## Play a stream
 
 Walks the fallback chain, mints PoTokens lazily, validates, caches - returns the first working stream:
@@ -348,6 +369,9 @@ let result = try await StreamResolver.resolve(
 )
 let ok = await StreamResolver.validateStream(url: result.streamUrl)
 ```
+
+Report watch progress with the player's `sts`/`lact` tracking URL when the
+surface needs it: `try await tube.registerPlayback(trackingUrl: url, playlistId: pl)`.
 
 ## Durations
 
