@@ -12,6 +12,12 @@ public enum PlaylistEditAction: Sendable {
     case addVideo(videoId: String, setVideoId: String? = nil)
     case removeVideo(setVideoId: String)
     case renamePlaylist(name: String)
+    /// Move a song so it sits directly after `predecessorSetVideoId`.
+    /// Pass nil to move it to the top of the playlist.
+    case moveVideoAfter(setVideoId: String, predecessorSetVideoId: String? = nil)
+    /// Move a song so it sits directly before `successorSetVideoId`.
+    /// Omit the successor to move it to the end of the playlist.
+    case moveVideoBefore(setVideoId: String, successorSetVideoId: String? = nil)
 
     public var dictionary: [String: Any] {
         switch self {
@@ -34,6 +40,24 @@ public enum PlaylistEditAction: Sendable {
                 "action": "ACTION_SET_PLAYLIST_NAME",
                 "name": name
             ]
+        case .moveVideoAfter(let setVideoId, let predecessor):
+            var action: [String: Any] = [
+                "action": "ACTION_MOVE_VIDEO_AFTER",
+                "setVideoId": setVideoId
+            ]
+            if let predecessor {
+                action["movedSetVideoIdPredecessor"] = predecessor
+            }
+            return action
+        case .moveVideoBefore(let setVideoId, let successor):
+            var action: [String: Any] = [
+                "action": "ACTION_MOVE_VIDEO_BEFORE",
+                "setVideoId": setVideoId
+            ]
+            if let successor {
+                action["movedSetVideoIdSuccessor"] = successor
+            }
+            return action
         }
     }
 

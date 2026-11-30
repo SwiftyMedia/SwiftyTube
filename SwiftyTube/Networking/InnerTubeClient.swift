@@ -18,6 +18,16 @@ public actor InnerTubeClient {
 
     var auth: AuthState
 
+    /// Cached watch-page ytcfg for stats beacons (tokens rotate slowly).
+    /// Keyed by service origin since one client only ever serves one host.
+    struct StatsYtcfgCache {
+        var origin: String
+        var value: YouTubeYtcfg
+        var fetchedAt: Date
+    }
+
+    var statsYtcfg: StatsYtcfgCache?
+
     public init(config: SwiftyTubeConfig, auth: AuthState = .guest) {
         self.config = config
         self.auth = auth

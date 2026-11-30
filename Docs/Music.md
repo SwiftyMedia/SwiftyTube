@@ -58,7 +58,70 @@ try await tube.removeFromMusicHistory(item)
 try await tube.recordWatch(videoId: id) // mark watched — lands in music history
 ```
 
-`.addVideo(videoId:setVideoId:)`, `.removeVideo(setVideoId:)`, `.renamePlaylist(name:)` build the action dicts. Pair local-then-remote writes with `OptimisticMutation.attemptingRemote(remote, rollback:)`.
+`.addVideo(videoId:setVideoId:)`, `.removeVideo(setVideoId:)`, `.renamePlaylist(name:)`, `.moveVideoAfter(setVideoId:predecessorSetVideoId:)` and `.moveVideoBefore(setVideoId:successorSetVideoId:)` build the action dicts — the move actions are what YouTube Music's drag-reorder sends (`ACTION_MOVE_VIDEO_AFTER`/`BEFORE`; omit the predecessor/successor to move to the top/end). Pair local-then-remote writes with `OptimisticMutation.attemptingRemote(remote, rollback:)`.
+
+Liked Songs is playlist `LM` — `addToLikedSongs(videoId:)` /
+`removeFromLikedSongs(videoId:)` wrap the edit (remove resolves the entry's
+`setVideoId` from `VLLM` first).
+
+## Queue, suggestions, filtered search
+
+```swift
+let queueJSON = try await tube.musicQueue(videoId: id)      // or playlistId:
+let queue = YouTubeMusicQueueParser.queue(in: queueJSON)
+// queue.items / queue.autoplay / queue.continuation
+
+let suggJSON = try await tube.musicSearchSuggestions(query: "daft")
+let suggestions = YouTubeMusicSearchParser.suggestions(in: suggJSON)
+// .text / .query / .params / .browseId
+
+// Result-type filters plug into the normal search endpoint:
+let songs = try await tube.musicSearch(query: "daft punk", filter: .songs)
+// YouTubeMusicSearchFilter: .songs .videos .albums .artists .playlists
+//                          .profiles .podcasts .episodes
+// ignoreSpelling: true = exact match (default), false = allow corrections
+```
+
+## Artist/album shelves
+
+`YouTubeMusicShelfParser` pulls the titled `musicShelfRenderer` sections off
+artist, album and playlist browse pages — each becomes a
+`YouTubeMusicSongShelf` (`title` + `[ParsedSong]`):
+
+```swift
+let artistPage = try await tube.browse(browseId: "UC…")
+let shelves = YouTubeMusicShelfParser.songShelves(in: artistPage)
+// or flat: YouTubeMusicShelfParser.songs(in: artistPage)
+```
+
+## Watch-time beacon
+
+`recordWatch` fires the lightweight `api/stats/playback` ping that marks a
+history entry. The signal YouTube Music's own client sends for real
+play-time tracking is `api/stats/watchtime` — a POST with a
+`session_token` form body and `x-youtube-*` headers scraped from the watch
+page's `ytcfg`:
+
+```swift
+try await tube.recordWatchTime(videoId: id, watchedSeconds: 42)
+// or lower-level:
+let cfg = try await tube.ytcfg(videoId: id)   // XSRF_TOKEN, ID_TOKEN, …
+```
+
+**Verified live:** the watchtime beacon alone returns 204 but never writes a
+`FEmusic_history` row — only the playback ping does. Use `recordWatchAndTime`
+to fire both signals from a single `/player` fetch (what apps playing audio
+should call):
+
+```swift
+try await tube.recordWatchAndTime(videoId: id, watchedSeconds: 42)
+```
+
+`recordWatchTime`/`recordWatchAndTime` re-fetch `/player` (pass
+`.web`/`.webRemix` — mobile stats URLs are accepted but never recorded) and
+take `videostatsWatchtimeUrl`/`videostatsPlaybackUrl` respectively. ytcfg
+tokens are cached for 10 minutes. `attestation()` exposes the raw `att/get`
+challenge for `PoTokenGenerator.runAttestation`.
 
 `subscribe(channelId:)` harvests the channel page's `subscribeEndpoint` params itself — required for `setChannelNotificationPreference` to accept `.all`/`.personalized` (see Usage.md → Channel notifications).
 

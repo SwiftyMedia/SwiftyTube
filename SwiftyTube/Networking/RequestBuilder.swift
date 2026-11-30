@@ -128,6 +128,163 @@ enum RequestBuilder: Sendable {
         return request
     }
 
+    /// Everything needed to build one `api/stats/watchtime` beacon POST.
+    struct WatchtimeBeacon {
+        var config: SwiftyTubeConfig
+        var trackingUrl: String
+        var xsrfToken: String
+        var cfg: YouTubeYtcfg
+        var client: YouTubeClient
+        var auth: AuthState
+        var videoId: String
+        var watchedSeconds: Int
+        var durationSeconds: Int
+        var playlistId: String?
+    }
+
+    /// `api/stats/watchtime` beacon — POST form `session_token` plus the
+    /// `x-youtube-*` headers the WEB_REMIX client sends. Playback-state
+    /// params (`st`/`et`/`len`/`state`) are forced; signed params already
+    /// baked into the player-minted URL (`of`, `vm`, `plid`, `ei`, `fexp`)
+    /// are preserved.
+    static func buildWatchtimeRequest(_ beacon: WatchtimeBeacon) -> URLRequest? {
+        let config = beacon.config
+        let client = beacon.client
+        let cfg = beacon.cfg
+        let auth = beacon.auth
+        let videoId = beacon.videoId
+        let watchedSeconds = beacon.watchedSeconds
+        let durationSeconds = beacon.durationSeconds
+        let playlistId = beacon.playlistId
+        guard var components = URLComponents(string: beacon.trackingUrl) else { return nil }
+
+        var items: [String: String] = [:]
+        for item in components.queryItems ?? [] {
+            if let value = item.value { items[item.name] = value }
+        }
+        let locale = config.defaultLocale
+        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        let defaults: [String: String] = [
+            "ns": "yt",
+            "ver": "2",
+            "cmt": "\(watchedSeconds * 1000)",
+            "fmt": "247",
+            "fs": "0",
+            "state": "playing",
+            "volume": "100",
+            "muted": "0",
+            "vis": "10",
+            "c": client.clientName,
+            "cver": client.clientVersion,
+            "cplayer": "UNIPLAYER",
+            "cbrand": "apple",
+            "cbr": "Chrome",
+            "cbrver": "131.0.0.0",
+            "ceng": "WebKit",
+            "cengver": "537.36",
+            "cos": "Macintosh",
+            "cosver": "10_15_7",
+            "cplatform": "DESKTOP",
+            "hl": locale.hl.replacingOccurrences(of: "-", with: "_"),
+            "cr": locale.gl.uppercased(),
+            "len": String(format: "%.3f", Double(durationSeconds)),
+            "rtn": "1",
+            "rti": "3",
+            "afmt": "251",
+            "idpj": "-9",
+            "ldpj": "-32",
+            "docid": videoId,
+            "st": "0",
+            "et": String(format: "%.3f", Double(watchedSeconds)),
+            "ei": randomEventId(),
+            "cpn": randomCpn(),
+            "referrer": "\(config.service.origin)/watch?v=\(videoId)",
+            "el": "detailpage"
+        ]
+        for (key, value) in defaults where items[key] == nil {
+            items[key] = value
+        }
+        // Playback state is authoritative — always reflect what we send.
+        items["st"] = "0"
+        items["et"] = String(format: "%.3f", Double(watchedSeconds))
+        items["len"] = String(format: "%.3f", Double(durationSeconds))
+        items["state"] = "playing"
+        items["docid"] = videoId
+        items["c"] = client.clientName
+        items["cver"] = client.clientVersion
+        // `plid` is already baked into the player-minted URL in its encoded
+        // form — don't overwrite it with the raw playlist id.
+        if let playlistId {
+            items["list"] = playlistId
+            items["referrer"] = "\(config.service.origin)/watch?v=\(videoId)&list=\(playlistId)"
+        }
+        if let pageCL = cfg.pageCL, let cl = Int(pageCL) {
+            items["cl"] = "\(cl)"
+        }
+        components.queryItems = items
+            .sorted { $0.key < $1.key }
+            .map { URLQueryItem(name: $0.key, value: $0.value) }
+
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(config.service.origin, forHTTPHeaderField: "Origin")
+        request.setValue("\(config.service.origin)/watch?v=\(videoId)", forHTTPHeaderField: "Referer")
+        request.setValue(config.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+        request.setValue("\(client.clientId)", forHTTPHeaderField: "x-youtube-client-name")
+        request.setValue(client.clientVersion, forHTTPHeaderField: "x-youtube-client-version")
+        if let visitorData = auth.visitorData ?? cfg.visitorData {
+            request.setValue(visitorData, forHTTPHeaderField: "x-goog-visitor-id")
+        }
+        if let dataSyncId = cfg.dataSyncId {
+            request.setValue(dataSyncId, forHTTPHeaderField: "x-youtube-datasync-id")
+        }
+        if let identityToken = cfg.identityToken {
+            request.setValue(identityToken, forHTTPHeaderField: "x-youtube-identity-token")
+        }
+        if let pageCL = cfg.pageCL {
+            request.setValue(pageCL, forHTTPHeaderField: "x-youtube-page-cl")
+        }
+        if let pageLabel = cfg.pageBuildLabel {
+            request.setValue(pageLabel, forHTTPHeaderField: "x-youtube-page-label")
+        }
+        if let timeZone = cfg.timeZone {
+            request.setValue(timeZone, forHTTPHeaderField: "x-youtube-time-zone")
+        }
+        if let offset = cfg.utcOffsetMinutes {
+            request.setValue("\(offset)", forHTTPHeaderField: "x-youtube-utc-offset")
+        }
+        request.setValue(
+            "cbr=Chrome&cbrand=apple&cbrver=131.0.0.0&ceng=WebKit&cengver=537.36"
+                + "&cos=Macintosh&cosver=10_15_7&cplatform=DESKTOP",
+            forHTTPHeaderField: "x-youtube-device"
+        )
+        request.setValue(
+            "dt=\(nowMs)&flash=0&frm&vis=1&wgl=true&ca_type=image",
+            forHTTPHeaderField: "x-youtube-ad-signals"
+        )
+        if client.loginSupported, !auth.cookies.isEmpty {
+            request.setValue("\(auth.authUserIndex ?? 0)", forHTTPHeaderField: "x-goog-authuser")
+            request.setValue(
+                auth.cookies.map { "\($0.key)=\($0.value)" }.joined(separator: "; "),
+                forHTTPHeaderField: "Cookie"
+            )
+        }
+        var form = URLComponents()
+        form.queryItems = [URLQueryItem(name: "session_token", value: beacon.xsrfToken)]
+        request.httpBody = form.percentEncodedQuery?.data(using: .utf8)
+        return request
+    }
+
+    private static func randomEventId() -> String {
+        let chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+        return (0 ..< 22).map { _ in chars.randomElement()! }.map(String.init).joined()
+    }
+
     private static let cpnChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
 
     private static func randomCpn() -> String {
