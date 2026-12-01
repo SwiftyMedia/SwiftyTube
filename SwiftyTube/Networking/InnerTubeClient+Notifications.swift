@@ -178,7 +178,7 @@ enum NotificationPreferenceParams {
     private static func paramsReferences(_ params: String, channelId: String) -> Bool {
         let unescaped = params.removingPercentEncoding ?? params
         guard let data = Data(base64Encoded: unescaped) else { return false }
-        return data.range(of: Data(channelId.utf8)) != nil
+        return data.firstRange(of: Data(channelId.utf8)) != nil
     }
 
     private static func decodedBytes(_ params: String) -> [UInt8]? {

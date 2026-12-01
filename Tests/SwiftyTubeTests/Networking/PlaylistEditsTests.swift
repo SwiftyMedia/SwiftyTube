@@ -60,4 +60,26 @@ struct PlaylistEditsTests {
             #expect(rolledBack == true)
         }
     }
+
+    @Test("Move actions carry predecessor/successor ids")
+    func moveActions() {
+        let after = PlaylistEditAction.moveVideoAfter(
+            setVideoId: "moved", predecessorSetVideoId: "pred"
+        ).dictionary
+        #expect(after["action"] as? String == "ACTION_MOVE_VIDEO_AFTER")
+        #expect(after["setVideoId"] as? String == "moved")
+        #expect(after["movedSetVideoIdPredecessor"] as? String == "pred")
+
+        let afterTop = PlaylistEditAction.moveVideoAfter(setVideoId: "moved").dictionary
+        #expect(afterTop["movedSetVideoIdPredecessor"] == nil)
+
+        let before = PlaylistEditAction.moveVideoBefore(
+            setVideoId: "moved", successorSetVideoId: "succ"
+        ).dictionary
+        #expect(before["action"] as? String == "ACTION_MOVE_VIDEO_BEFORE")
+        #expect(before["movedSetVideoIdSuccessor"] as? String == "succ")
+
+        let beforeEnd = PlaylistEditAction.moveVideoBefore(setVideoId: "moved").dictionary
+        #expect(beforeEnd["movedSetVideoIdSuccessor"] == nil)
+    }
 }

@@ -188,9 +188,16 @@ public actor MutationService {
         )
     }
 
+    /// `edit_playlist`/`playlist/*` endpoints want the bare playlist id —
+    /// callers may hold the `VL…` browse id (library rows store it verbatim).
+    private static func remotePlaylistId(_ playlistId: String) -> String {
+        playlistId.hasPrefix("VL") ? String(playlistId.dropFirst(2)) : playlistId
+    }
+
     public func addToPlaylist(playlistId: String, songId: String, setVideoId: String? = nil) async throws {
         let entity = try? await store.fetchPlaylist(id: playlistId)
         let isLocal = entity?.browseId == nil
+        let remoteId = Self.remotePlaylistId(playlistId)
 
         let entry = SyncPlaylistEntry(playlistId: playlistId, songId: songId, position: 0, setVideoId: setVideoId)
         try await store.insertMapIgnoringConflicts(entry)
@@ -198,7 +205,7 @@ public actor MutationService {
 
         let actions = PlaylistEditAction.dictionaries([.addVideo(videoId: songId, setVideoId: setVideoId)])
         try await OptimisticMutation.attemptingRemote(
-            { _ = try await self.client.editPlaylist(playlistId: playlistId, actions: actions) },
+            { _ = try await self.client.editPlaylist(playlistId: remoteId, actions: actions) },
             rollback: { try? await self.store.deleteMapEntry(playlistId: playlistId, songId: songId) }
         )
     }
@@ -210,13 +217,57 @@ public actor MutationService {
         if !isLocal {
             let actions = PlaylistEditAction.dictionaries([.removeVideo(setVideoId: setVideoId)])
             do {
-                _ = try await client.editPlaylist(playlistId: playlistId, actions: actions)
+                _ = try await client.editPlaylist(
+                    playlistId: Self.remotePlaylistId(playlistId), actions: actions
+                )
             } catch {
                 throw error
             }
         }
 
         try await store.deleteMapEntry(playlistId: playlistId, songId: songId)
+    }
+
+    /// Moves a playlist entry before `successorSetVideoId` — pass `nil` to
+    /// move it to the end of the playlist. Remote playlists only; local
+    /// ordering is just store positions.
+    public func moveInPlaylistBefore(
+        playlistId: String,
+        setVideoId: String,
+        successorSetVideoId: String? = nil
+    ) async throws {
+        try await moveInPlaylist(
+            playlistId: playlistId,
+            actions: [.moveVideoBefore(setVideoId: setVideoId, successorSetVideoId: successorSetVideoId)]
+        )
+    }
+
+    /// Moves a playlist entry directly after `predecessorSetVideoId`.
+    /// Remote playlists only; local ordering is just store positions.
+    public func moveInPlaylistAfter(
+        playlistId: String,
+        setVideoId: String,
+        predecessorSetVideoId: String
+    ) async throws {
+        try await moveInPlaylist(
+            playlistId: playlistId,
+            actions: [.moveVideoAfter(setVideoId: setVideoId, predecessorSetVideoId: predecessorSetVideoId)]
+        )
+    }
+
+    private func moveInPlaylist(playlistId: String, actions: [PlaylistEditAction]) async throws {
+        let entity = try? await store.fetchPlaylist(id: playlistId)
+        guard entity?.browseId != nil else {
+            SwiftyTubeLog.debug("moveInPlaylist: \(playlistId) has no browseId — treated as local, skipping remote")
+            return
+        }
+        let remoteId = Self.remotePlaylistId(playlistId)
+        SwiftyTubeLog.debug("moveInPlaylist: playlistId=\(playlistId) remoteId=\(remoteId) actions=\(actions)")
+        let response = try await client.editPlaylist(
+            playlistId: remoteId,
+            actions: PlaylistEditAction.dictionaries(actions)
+        )
+        SwiftyTubeLog.debug("moveInPlaylist response keys=\(response.keys.sorted()) status=\(response["status"] ?? "none")")
     }
 
     public func createPlaylist(title: String, description: String? = nil) async throws -> String {
@@ -242,7 +293,9 @@ public actor MutationService {
 
         if !isLocal {
             do {
-                _ = try await client.deletePlaylist(playlistId: playlistId)
+                _ = try await client.deletePlaylist(
+                    playlistId: Self.remotePlaylistId(playlistId)
+                )
             } catch {
                 throw error
             }
@@ -262,7 +315,9 @@ public actor MutationService {
 
         if !isLocal {
             let actions = PlaylistEditAction.dictionaries([.renamePlaylist(name: newName)])
-            _ = try await client.editPlaylist(playlistId: playlistId, actions: actions)
+            _ = try await client.editPlaylist(
+                playlistId: Self.remotePlaylistId(playlistId), actions: actions
+            )
         }
 
         entity.name = newName

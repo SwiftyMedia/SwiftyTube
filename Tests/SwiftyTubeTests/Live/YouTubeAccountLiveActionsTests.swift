@@ -184,6 +184,126 @@ struct YouTubeAccountLiveActionsTests {
         _ = try await client.deletePlaylist(playlistId: playlistId, client: .web)
     }
 
+    @Test("Moving a playlist video reorders it on the server")
+    func playlistMoveRoundTrip() async throws {
+        let (client, _) = try await session()
+        let seed = try await seedVideo(client: client)
+        let second = try await secondVideoId(client: client, excluding: seed.videoId)
+
+        let title = "Topi Move Test \(Int(Date().timeIntervalSince1970))"
+        let created = try await client.createPlaylist(title: title, client: .web)
+        guard let playlistId = PlaylistEditAction.extractPlaylistId(from: created) else {
+            Issue.record("createPlaylist returned no playlistId")
+            return
+        }
+
+        do {
+            // Add two distinct videos so there is a real successor/predecessor.
+            _ = try await client.editPlaylist(
+                playlistId: playlistId,
+                actions: PlaylistEditAction.dictionaries([
+                    .addVideo(videoId: seed.videoId),
+                    .addVideo(videoId: second)
+                ]),
+                client: .web
+            )
+            let added = await waitFor {
+                try await self.playlistVideoIds(client: client, playlistId: playlistId).count == 2
+            }
+            try #require(added, "playlist never showed both videos")
+
+            // Collect setVideoIds keyed by videoId — they are playlist-scoped.
+            func setIds() async throws -> [String: String] {
+                let page = try await client.browse(
+                    browseId: YouTubeFeeds.playlistBrowseId(playlistId), client: .web
+                )
+                var map: [String: String] = [:]
+                for video in YouTubeFeedParser.videos(in: page) {
+                    if let setId = YouTubeFeedParser.setVideoId(forVideoId: video.videoId, in: page) {
+                        map[video.videoId] = setId
+                    }
+                }
+                return map
+            }
+
+            var ids = try await setIds()
+            guard let movedSetId = ids[seed.videoId],
+                  let successorSetId = ids[second] else {
+                Issue.record("missing setVideoIds: \(ids)")
+                return
+            }
+            // Initial order is insertion order: seed first, second last.
+            #expect(try await playlistVideoIds(client: client, playlistId: playlistId).first == seed.videoId)
+
+            // Move seed AFTER second — lands at the end.
+            _ = try await client.editPlaylist(
+                playlistId: playlistId,
+                actions: PlaylistEditAction.dictionaries([
+                    .moveVideoAfter(setVideoId: movedSetId, predecessorSetVideoId: successorSetId)
+                ]),
+                client: .web
+            )
+            let moved = await waitFor {
+                try await self.playlistVideoIds(client: client, playlistId: playlistId).first == second
+            }
+            #expect(moved, "moveVideoAfter did not reorder the playlist")
+
+            // Move it back BEFORE second — lands at the top again.
+            ids = try await setIds()
+            guard let movedSetId2 = ids[seed.videoId],
+                  let successorSetId2 = ids[second] else {
+                Issue.record("missing setVideoIds after move: \(ids)")
+                return
+            }
+            _ = try await client.editPlaylist(
+                playlistId: playlistId,
+                actions: PlaylistEditAction.dictionaries([
+                    .moveVideoBefore(setVideoId: movedSetId2, successorSetVideoId: successorSetId2)
+                ]),
+                client: .web
+            )
+            let restored = await waitFor {
+                try await self.playlistVideoIds(client: client, playlistId: playlistId).first == seed.videoId
+            }
+            #expect(restored, "moveVideoBefore did not reorder the playlist")
+        } catch {
+            _ = try? await client.deletePlaylist(playlistId: playlistId, client: .web)
+            throw error
+        }
+
+        _ = try? await client.deletePlaylist(playlistId: playlistId, client: .web)
+    }
+
+    /// A second distinct video id from the music home feed.
+    private func secondVideoId(client: InnerTubeClient, excluding first: String) async throws -> String {
+        let json = try await client.browse(browseId: "FEmusic_home")
+        var videoIds: [String] = []
+        var stack: [Any] = [json]
+        while let node = stack.popLast() {
+            if let dict = node as? [String: Any] {
+                if let videoId = dict["videoId"] as? String,
+                   Self.isVideoBrowseId(videoId), videoId != first, !videoIds.contains(videoId) {
+                    videoIds.append(videoId)
+                }
+                stack.append(contentsOf: dict.values)
+            } else if let array = node as? [Any] {
+                stack.append(contentsOf: array)
+            }
+        }
+        guard let id = videoIds.first else {
+            throw LiveLoginError.rejected("no second seed video on FEmusic_home")
+        }
+        return id
+    }
+
+    /// Ordered video ids in a playlist page (first page only — test playlists are tiny).
+    private func playlistVideoIds(client: InnerTubeClient, playlistId: String) async throws -> [String] {
+        let page = try await client.browse(
+            browseId: YouTubeFeeds.playlistBrowseId(playlistId), client: .web
+        )
+        return YouTubeFeedParser.videos(in: page).map(\.videoId)
+    }
+
     // MARK: - Album save / unsave
 
     @Test("Saving and unsaving an album round-trips library membership")
@@ -302,8 +422,8 @@ struct YouTubeAccountLiveActionsTests {
     /// carry a known browseId prefix.
     private static func isVideoBrowseId(_ id: String) -> Bool {
         guard id.count == 11 else { return false }
-        for prefix in ["UC", "VL", "PL", "RD", "OLAK", "MPRE", "MPSP", "FE"] {
-            if id.hasPrefix(prefix) { return false }
+        for prefix in ["UC", "VL", "PL", "RD", "OLAK", "MPRE", "MPSP", "FE"] where id.hasPrefix(prefix) {
+            return false
         }
         return id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
     }

@@ -194,3 +194,74 @@ extension YouTubeAccountLiveTests {
         #expect(hit.removeToken != nil)
     }
 }
+
+extension YouTubeAccountLiveTests {
+    @Test("music/get_queue returns parseable queue")
+    func musicQueue() async throws {
+        let (client, _) = try await session()
+        // get_queue needs a playlist/radio context — videoId alone 400s.
+        let json = try await client.musicQueue(
+            videoId: "14yCOYIHTBY", playlistId: "RD14yCOYIHTBY", client: .webRemix
+        )
+        let queue = YouTubeMusicQueueParser.queue(in: json)
+        print("queue items=\(queue.items.count) autoplay=\(queue.autoplay.count) cont=\(queue.continuation != nil)")
+        #expect(!queue.items.isEmpty)
+    }
+
+    @Test("music/get_search_suggestions returns rows")
+    func musicSuggestions() async throws {
+        let (client, _) = try await session()
+        let json = try await client.musicSearchSuggestions(query: "daft", client: .webRemix)
+        let suggestions = YouTubeMusicSearchParser.suggestions(in: json)
+        print("suggestions=\(suggestions.count)")
+        #expect(!suggestions.isEmpty)
+        #expect(suggestions.allSatisfy { !$0.query.isEmpty })
+    }
+
+    @Test("Filtered music search (songs) returns shelf rows")
+    func musicFilteredSearch() async throws {
+        let (client, _) = try await session()
+        let json = try await client.musicSearch(
+            query: "daft punk", filter: .songs, client: .webRemix
+        )
+        let shelves = YouTubeMusicShelfParser.songShelves(in: json)
+        let songs = YouTubeMusicShelfParser.songs(in: json)
+        print("filtered search shelves=\(shelves.count) songs=\(songs.count)")
+        #expect(!songs.isEmpty)
+    }
+
+    @Test("recordWatchTime fires the watchtime beacon")
+    func watchTimeBeacon() async throws {
+        let (client, _) = try await session()
+        try await client.recordWatchTime(videoId: "14yCOYIHTBY", watchedSeconds: 15, client: .webRemix)
+    }
+
+    @Test("recordWatchAndTime writes FEmusic_history (watchtime alone does not)")
+    func watchAndTimeWritesHistory() async throws {
+        let (client, _) = try await session()
+        func hasHistory(_ id: String) async throws -> Bool {
+            try await client.musicHistory().sections
+                .flatMap(\.items).contains { $0.song.videoId == id }
+        }
+        func removeHistory(_ id: String) async throws {
+            let page = try await client.musicHistory()
+            for item in page.sections.flatMap(\.items) where item.song.videoId == id {
+                try await client.removeFromMusicHistory(item)
+            }
+        }
+
+        // Pick a song absent from this account's music history.
+        let candidates = ["VPu5CBHEh5M", "9EpzlFc2aIQ", "e4Ev4t4m8Ek", "fSUD3hQ0Lj4"]
+        var videoId: String?
+        for id in candidates where try await !hasHistory(id) { videoId = id; break }
+        guard let videoId else {
+            print("all candidates already in history — skipping")
+            return
+        }
+
+        try await client.recordWatchAndTime(videoId: videoId, watchedSeconds: 20, client: .webRemix)
+        try await Task.sleep(for: .seconds(3))
+        #expect(try await hasHistory(videoId))
+        try await removeHistory(videoId) // don't pollute the account
+    }
+}
