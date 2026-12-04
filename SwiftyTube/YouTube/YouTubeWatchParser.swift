@@ -20,7 +20,7 @@ public enum YouTubeWatchParser: Sendable {
             isSubscribed: isSubscribed(in: json),
             transcriptParams: transcriptParams(in: json),
             commentsContinuation: commentsContinuation(in: json),
-            continuation: YouTubeFeedParser.continuation(in: json),
+            continuation: relatedContinuation(in: json),
             details: details(in: json),
             liveChat: LiveChatParser.source(inNext: json),
             chatUnavailableMessage: LiveChatParser.unavailableMessage(inNext: json)
@@ -228,6 +228,28 @@ public enum YouTubeWatchParser: Sendable {
         return YouTubeFeedParser.videos(in: source).filter { $0.videoId != videoId }
     }
 
+    /// Token for the next batch of related videos. Read from the related
+    /// list only: the comments section has a continuation of its own.
+    static func relatedContinuation(in json: [String: Any]) -> String? {
+        InnerTubeDecode.dict(
+            at: ["contents", "twoColumnWatchNextResults", "secondaryResults", "secondaryResults"], in: json
+        ).flatMap(YouTubeFeedParser.continuation(in:))
+    }
+
+    /// A further batch of related videos: the `/next` continuation response
+    /// appends them through `appendContinuationItemsAction`.
+    public static func relatedPage(in json: [String: Any]) -> YouTubeRelatedPage {
+        let endpoints = json["onResponseReceivedEndpoints"] as? [[String: Any]] ?? []
+        let items = endpoints.flatMap {
+            InnerTubeDecode.array(at: ["appendContinuationItemsAction", "continuationItems"], in: $0) ?? []
+        }
+        let container: [String: Any] = ["continuationItems": items]
+        return YouTubeRelatedPage(
+            videos: YouTubeFeedParser.videos(in: container),
+            continuation: YouTubeFeedParser.continuation(in: container)
+        )
+    }
+
     static func chapters(in json: [String: Any]) -> [YouTubeChapter] {
         var out: [YouTubeChapter] = []
         YouTubeFeedParser.walk(json) { renderer, key in
@@ -255,13 +277,11 @@ public enum YouTubeWatchParser: Sendable {
         return params
     }
 
+    /// The comments section under the video comes first: its page's header
+    /// has the count and the Top/Newest menu. The comments engagement panel
+    /// has a second "comment-item-section" whose page has neither, and a
+    /// plain walk reached one or the other depending on dictionary order.
     static func commentsContinuation(in json: [String: Any]) -> String? {
-        var token: String?
-        YouTubeFeedParser.walk(json) { renderer, key in
-            guard token == nil, key == "itemSectionRenderer",
-                  renderer["sectionIdentifier"] as? String == "comment-item-section" else { return }
-            token = YouTubeFeedParser.continuation(in: renderer)
-        }
-        return token
+        CommentsParser.findInitialCommentsToken(in: json)
     }
 }

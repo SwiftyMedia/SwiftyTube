@@ -22,6 +22,9 @@ public struct YouTubeVideo: Sendable, Hashable, Codable {
     public var likeCountText: String?
     public var isLive: Bool
     public var isShort: Bool
+    /// The row's "Not interested" action. Only recommendations carry one,
+    /// and only for a signed-in account.
+    public var notInterested: YouTubeFeedback?
 
     public init(
         videoId: String,
@@ -36,7 +39,8 @@ public struct YouTubeVideo: Sendable, Hashable, Codable {
         publishedTimeText: String? = nil,
         likeCountText: String? = nil,
         isLive: Bool = false,
-        isShort: Bool = false
+        isShort: Bool = false,
+        notInterested: YouTubeFeedback? = nil
     ) {
         self.videoId = videoId
         self.title = title
@@ -51,6 +55,32 @@ public struct YouTubeVideo: Sendable, Hashable, Codable {
         self.likeCountText = likeCountText
         self.isLive = isLive
         self.isShort = isShort
+        self.notInterested = notInterested
+    }
+}
+
+/// A one-tap feedback action from a row's menu, such as "Not interested".
+/// Send it with `InnerTubeClient.sendFeedback(_:undo:client:)`.
+public struct YouTubeFeedback: Sendable, Hashable, Codable {
+    public var token: String
+    /// Takes the feedback back: the "Undo" on YouTube's "Video removed" notice.
+    public var undoToken: String?
+
+    public init(token: String, undoToken: String? = nil) {
+        self.token = token
+        self.undoToken = undoToken
+    }
+}
+
+/// A further batch of a watch page's related videos.
+public struct YouTubeRelatedPage: Sendable, Hashable {
+    public var videos: [YouTubeVideo]
+    /// The batch after this one; nil when YouTube has no more.
+    public var continuation: String?
+
+    public init(videos: [YouTubeVideo] = [], continuation: String? = nil) {
+        self.videos = videos
+        self.continuation = continuation
     }
 }
 
@@ -225,7 +255,8 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
     public var transcriptParams: String?
     /// Continuation token for the full comment section.
     public var commentsContinuation: String?
-    /// Continuation token for more related rows.
+    /// Continuation token for more related rows. Load them with
+    /// `InnerTubeClient.moreRelatedVideos(continuation:client:)`.
     public var continuation: String?
     /// Description, upload date, subscriber count and hashtags.
     /// `nil` when the response carried none of them.

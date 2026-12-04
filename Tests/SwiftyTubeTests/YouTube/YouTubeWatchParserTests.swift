@@ -106,6 +106,43 @@ struct YouTubeWatchParserTests {
         #expect(watch.commentsContinuation == "CTOKEN")
     }
 
+    @Test("comments token comes from the section under the video, not the engagement panel")
+    func commentsTokenPrefersResults() {
+        let json = jsonObject(#"""
+        {
+          "engagementPanels": [
+            { "engagementPanelSectionListRenderer": {
+                "targetId": "engagement-panel-comments-section",
+                "content": { "sectionListRenderer": { "contents": [
+                  { "itemSectionRenderer": {
+                      "sectionIdentifier": "comment-item-section",
+                      "contents": [
+                        { "continuationItemRenderer": { "continuationEndpoint": {
+                            "continuationCommand": { "token": "PANEL" } } } }
+                      ]
+                  } }
+                ] } }
+            } }
+          ],
+          "contents": {
+            "twoColumnWatchNextResults": {
+              "results": { "results": { "contents": [
+                { "videoPrimaryInfoRenderer": {} },
+                { "itemSectionRenderer": {
+                    "sectionIdentifier": "comment-item-section",
+                    "contents": [
+                      { "continuationItemRenderer": { "continuationEndpoint": {
+                          "continuationCommand": { "token": "RESULTS" } } } }
+                    ]
+                } }
+              ] } }
+            }
+          }
+        }
+        """#)
+        #expect(YouTubeWatchParser.commentsContinuation(in: json) == "RESULTS")
+    }
+
     @Test("watch parses unsubscribed state")
     func unsubscribed() {
         let json = jsonObject(#"""

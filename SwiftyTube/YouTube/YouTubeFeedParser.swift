@@ -232,7 +232,8 @@ let viewCount = InnerTubeDecode.runsTextTolerant(renderer["viewCountText"])
             shortViewCountText: shortViewCount,
             publishedTimeText: InnerTubeDecode.runsTextTolerant(renderer["publishedTimeText"]),
             isLive: isLive,
-            isShort: rendererKey == "reelItemRenderer" || isShort(renderer)
+            isShort: rendererKey == "reelItemRenderer" || isShort(renderer),
+            notInterested: notInterested(inMenu: renderer["menu"] as? [String: Any])
         )
     }
 
