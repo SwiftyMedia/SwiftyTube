@@ -445,7 +445,11 @@ public actor MutationService {
             }
         )
     }
+}
 
+// Kept out of the actor's main body to hold it under the type-length limit;
+// still actor-isolated, with access to its private members.
+extension MutationService {
     // MARK: - Playlist resolution (albums / podcasts)
 
     /// First `likeEndpoint.target.playlistId` found anywhere in the JSON.

@@ -10,7 +10,9 @@ import Foundation
 public actor IncrementalSyncService {
     private let client: InnerTubeClient
     private let librarySync: LibrarySyncService
-    private let defaults: UserDefaults
+    /// UserDefaults is documented as thread-safe, so `lastSyncDate` can
+    /// read it without hopping onto the actor.
+    private nonisolated(unsafe) let defaults: UserDefaults
 
     private let lastSyncKey = "lastSyncTimestamp"
     private let syncThreshold: TimeInterval = 30 * 60 // 30 minutes

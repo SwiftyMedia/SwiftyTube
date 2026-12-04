@@ -38,13 +38,14 @@ public actor InnerTubeClient {
         // and friends via Set-Cookie on mutations. URLSession stores them
         // here automatically; we mirror them back into `auth.cookies` after
         // each request so the explicit Cookie header stays fresh.
-        sessionConfig.httpCookieStorage = HTTPCookieStorage()
+        let cookieStorage = HTTPCookieStorage()
+        Self.seed(cookieStorage, with: auth.cookies)
+        sessionConfig.httpCookieStorage = cookieStorage
         self.session = URLSession(configuration: sessionConfig)
 
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         self.decoder = decoder
-        seedCookieStorage()
     }
 
     // MARK: - Auth
@@ -60,8 +61,14 @@ public actor InnerTubeClient {
     /// youtube.com family.
     private func seedCookieStorage() {
         guard let storage = session.configuration.httpCookieStorage else { return }
+        Self.seed(storage, with: auth.cookies)
+    }
+
+    /// Replaces everything in `storage` with `cookies`. Static so `init`
+    /// can seed the jar before the actor is fully set up.
+    private static func seed(_ storage: HTTPCookieStorage, with cookies: [String: String]) {
         storage.removeCookies(since: .distantPast)
-        for (name, value) in auth.cookies {
+        for (name, value) in cookies {
             guard let cookie = HTTPCookie(properties: [
                 .name: name,
                 .value: value,
