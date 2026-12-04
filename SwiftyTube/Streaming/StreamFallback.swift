@@ -103,6 +103,41 @@ public enum VideoStream: Sendable {
     case hls(String)
 }
 
+/// A resolved video stream plus what the player needs to know about it.
+public struct ResolvedVideoStream: Sendable {
+    public var stream: VideoStream
+    /// Broadcasting right now; `stream` is then the HLS multivariant playlist.
+    public var isLive: Bool
+    /// Live only: bandwidth of the HLS variant matching the requested
+    /// quality, for players that pick variants by bitrate (mpv's
+    /// `hls-bitrate`). nil lets the player choose.
+    public var hlsVariantBandwidth: Int?
+    public var clientName: String
+
+    public init(stream: VideoStream, isLive: Bool, hlsVariantBandwidth: Int? = nil, clientName: String) {
+        self.stream = stream
+        self.isLive = isLive
+        self.hlsVariantBandwidth = hlsVariantBandwidth
+        self.clientName = clientName
+    }
+}
+
+/// A scheduled live stream or premiere that hasn't started yet.
+public struct UpcomingLiveStreamError: Error, LocalizedError, Sendable {
+    /// YouTube's message, e.g. "This live event will begin in 3 hours."
+    public var reason: String?
+    public var scheduledStartTime: Date?
+
+    public init(reason: String?, scheduledStartTime: Date?) {
+        self.reason = reason
+        self.scheduledStartTime = scheduledStartTime
+    }
+
+    public var errorDescription: String? {
+        reason ?? "This live stream hasn’t started yet."
+    }
+}
+
 /// Shared fallback loops (player wiring stays in apps).
 public enum StreamFallback: Sendable {
     /// First valid stream across the chain. PoTokens minted lazily.
@@ -201,9 +236,22 @@ public enum StreamFallback: Sendable {
         using innerTube: InnerTubeClient,
         providers: StreamResolveProviders = .none
     ) async throws -> VideoStream {
+        try await resolveVideoStream(request, using: innerTube, providers: providers).stream
+    }
+
+    /// Like `resolveVideo`, and also reports whether the video is live.
+    /// Live streams always resolve to their HLS multivariant playlist: their
+    /// direct format URLs are single segments no player can follow.
+    /// Throws `UpcomingLiveStreamError` for streams that haven't started.
+    public static func resolveVideoStream(
+        _ request: StreamResolveRequest,
+        using innerTube: InnerTubeClient,
+        providers: StreamResolveProviders = .none
+    ) async throws -> ResolvedVideoStream {
         var lastError: Error?
 
         for entry in request.chain {
+            let clientName = entry.client.clientName
             do {
                 let signatureTimestamp: Int?
                 if entry.client.useSignatureTimestamp {
@@ -221,27 +269,59 @@ public enum StreamFallback: Sendable {
                     )
                 )
 
+                let playability = response.playabilityStatus
+                // Every client reports a scheduled stream the same way, so
+                // stop here instead of walking the rest of the chain.
+                if playability?.status == "LIVE_STREAM_OFFLINE" || response.videoDetails?.isUpcoming == true {
+                    throw UpcomingLiveStreamError(
+                        reason: playability?.reason,
+                        scheduledStartTime: playability?.scheduledStartTime
+                    )
+                }
+
+                if let status = playability?.status, status != "OK" {
+                    lastError = StreamError.unplayable(reason: playability?.reason ?? status)
+                    continue
+                }
+
                 guard let streamingData = response.streamingData else {
                     lastError = StreamError.noStreams
                     continue
                 }
 
-                if let status = response.playabilityStatus?.status, status != "OK" {
-                    lastError = StreamError.unplayable(reason: response.playabilityStatus?.reason ?? status)
-                    continue
-                }
-
                 // Keep HLS as a fallback. VOD responses can expose both an
                 // HLS manifest and direct formats; direct URLs start much
-                // faster in embedded players. Live responses often expose
-                // only HLS, so it remains available below.
+                // faster in embedded players.
                 let hlsURL = streamingData.hlsManifestUrl
+
+                if response.videoDetails?.isLive == true {
+                    guard let hlsURL, !hlsURL.isEmpty else {
+                        lastError = StreamError.noSuitableFormat
+                        SwiftyTubeLog.debug("\(clientName) returned no HLS manifest for a live stream")
+                        continue
+                    }
+                    // Fetching the manifest also checks this client's URL works.
+                    let playlist = try await HLSMultivariantPlaylist.fetch(url: hlsURL)
+                    let quality = request.options.videoQuality
+                    let bandwidth = quality == .auto
+                        ? nil
+                        : HLSMultivariantPlaylist.variant(
+                            for: quality,
+                            in: HLSMultivariantPlaylist.variants(in: playlist)
+                        )?.bandwidth
+                    return ResolvedVideoStream(
+                        stream: .hls(hlsURL),
+                        isLive: true,
+                        hlsVariantBandwidth: bandwidth,
+                        clientName: clientName
+                    )
+                }
 
                 let allFormats = (streamingData.formats ?? []) + (streamingData.adaptiveFormats ?? [])
 
                 if let muxed = FormatSelector.bestVideoFormat(from: allFormats),
                    let url = muxed.url {
-                    return .muxed(url)
+                    return ResolvedVideoStream(stream: .muxed(url), isLive: false, clientName: clientName)
                 }
 
                 if let video = FormatSelector.bestVideoOnlyFormat(from: allFormats),
@@ -253,18 +333,24 @@ public enum StreamFallback: Sendable {
                     do {
                         let audioURL = try await resolveFormatURL(audio, providers: providers)
                         let duration = response.videoDetails?.lengthSeconds.flatMap(Int.init)
-                        return .split(video: videoURL, audio: audioURL, duration: duration)
+                        return ResolvedVideoStream(
+                            stream: .split(video: videoURL, audio: audioURL, duration: duration),
+                            isLive: false,
+                            clientName: clientName
+                        )
                     } catch {
                         lastError = error
                     }
                 }
 
                 if let hlsURL, !hlsURL.isEmpty {
-                    return .hls(hlsURL)
+                    return ResolvedVideoStream(stream: .hls(hlsURL), isLive: false, clientName: clientName)
                 }
+            } catch let upcoming as UpcomingLiveStreamError {
+                throw upcoming
             } catch {
                 lastError = error
-                SwiftyTubeLog.error("Video resolution failed for \(entry.client.clientName): \(error)")
+                SwiftyTubeLog.error("Video resolution failed for \(clientName): \(error)")
             }
         }
 

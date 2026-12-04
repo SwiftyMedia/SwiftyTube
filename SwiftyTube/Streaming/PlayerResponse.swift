@@ -74,6 +74,34 @@ public struct TrackingParam: Decodable, Sendable {
 public struct PlayabilityStatus: Decodable, Sendable {
     public let status: String?
     public let reason: String?
+    /// Present for live streams; carries the offline slate of a stream
+    /// that hasn't started yet.
+    public let liveStreamability: LiveStreamability?
+
+    /// When a scheduled live stream or premiere starts, if announced.
+    public var scheduledStartTime: Date? {
+        guard let raw = liveStreamability?.liveStreamabilityRenderer?.offlineSlate?
+            .liveStreamOfflineSlateRenderer?.scheduledStartTime,
+            let seconds = TimeInterval(raw) else { return nil }
+        return Date(timeIntervalSince1970: seconds)
+    }
+}
+
+public struct LiveStreamability: Decodable, Sendable {
+    public let liveStreamabilityRenderer: Renderer?
+
+    public struct Renderer: Decodable, Sendable {
+        public let offlineSlate: OfflineSlate?
+    }
+
+    public struct OfflineSlate: Decodable, Sendable {
+        public let liveStreamOfflineSlateRenderer: SlateRenderer?
+    }
+
+    public struct SlateRenderer: Decodable, Sendable {
+        /// Unix seconds, as a string.
+        public let scheduledStartTime: String?
+    }
 }
 
 /// Streaming data containing available formats.
@@ -81,7 +109,10 @@ public struct StreamingData: Decodable, Sendable {
     public let formats: [Format]?
     public let adaptiveFormats: [Format]?
     public let expiresInSeconds: String?
+    /// Master HLS playlist. Live streams play from this; their direct
+    /// format URLs are single segments.
     public let hlsManifestUrl: String?
+    public let dashManifestUrl: String?
 
     public var expiresInSecondsValue: Int? {
         expiresInSeconds.flatMap { Int($0) }
@@ -134,6 +165,12 @@ public struct VideoDetails: Decodable, Sendable {
     public let musicVideoType: String?
     public let viewCount: String?
     public let thumbnail: ThumbnailInfo?
+    /// Broadcasting right now.
+    public let isLive: Bool?
+    /// A live stream or premiere, past or present.
+    public let isLiveContent: Bool?
+    /// Scheduled but not started yet.
+    public let isUpcoming: Bool?
 }
 
 public struct ThumbnailInfo: Decodable, Sendable {

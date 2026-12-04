@@ -230,6 +230,8 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
     /// Description, upload date, subscriber count and hashtags.
     /// `nil` when the response carried none of them.
     public var details: YouTubeVideoDetails?
+    /// First `get_live_chat` token while the video is broadcasting.
+    public var liveChatContinuation: String?
 
     public init(
         video: YouTubeVideo? = nil,
@@ -239,7 +241,8 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
         transcriptParams: String? = nil,
         commentsContinuation: String? = nil,
         continuation: String? = nil,
-        details: YouTubeVideoDetails? = nil
+        details: YouTubeVideoDetails? = nil,
+        liveChatContinuation: String? = nil
     ) {
         self.video = video
         self.related = related
@@ -249,6 +252,7 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
         self.commentsContinuation = commentsContinuation
         self.continuation = continuation
         self.details = details
+        self.liveChatContinuation = liveChatContinuation
     }
 }
 

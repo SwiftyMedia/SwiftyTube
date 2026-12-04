@@ -21,7 +21,8 @@ public enum YouTubeWatchParser: Sendable {
             transcriptParams: transcriptParams(in: json),
             commentsContinuation: commentsContinuation(in: json),
             continuation: YouTubeFeedParser.continuation(in: json),
-            details: details(in: json)
+            details: details(in: json),
+            liveChatContinuation: LiveChatParser.initialContinuation(inNext: json)
         )
     }
 
@@ -124,12 +125,15 @@ public enum YouTubeWatchParser: Sendable {
         var viewCount: String?
         var likeCount: String?
         var owner: [String: Any]?
+        var isLive = false
 
         YouTubeFeedParser.walk(json) { renderer, key in
             switch key {
             case "videoPrimaryInfoRenderer":
                 title = title ?? InnerTubeDecode.runsTextTolerant(renderer["title"])
                 viewCount = viewCount ?? viewCountText(renderer)
+                let counter = InnerTubeDecode.dict(at: ["viewCount", "videoViewCountRenderer"], in: renderer)
+                isLive = isLive || (counter?["isLive"] as? Bool ?? false)
             case "videoSecondaryInfoRenderer":
                 owner = owner ?? InnerTubeDecode.dict(at: ["owner", "videoOwnerRenderer"], in: renderer)
             case "segmentedLikeDislikeButtonRenderer":
@@ -152,7 +156,7 @@ public enum YouTubeWatchParser: Sendable {
             viewCountText: viewCount,
             publishedTimeText: nil,
             likeCountText: likeCount,
-            isLive: false,
+            isLive: isLive,
             isShort: false
         )
     }
@@ -208,11 +212,11 @@ public enum YouTubeWatchParser: Sendable {
     }
 
     private static func viewCountText(_ renderer: [String: Any]) -> String? {
-        InnerTubeDecode.string(
-            at: ["viewCount", "videoViewCountRenderer", "viewCount", "simpleText"], in: renderer
-        ) ?? InnerTubeDecode.string(
-            at: ["viewCount", "videoViewCountRenderer", "shortViewCount", "simpleText"], in: renderer
-        )
+        let counter = InnerTubeDecode.dict(at: ["viewCount", "videoViewCountRenderer"], in: renderer)
+        // Live streams send runs ("888", " watching now") instead of simpleText.
+        let text = InnerTubeDecode.runsTextTolerant(counter?["viewCount"])
+            ?? InnerTubeDecode.runsTextTolerant(counter?["shortViewCount"])
+        return text?.isEmpty == false ? text : nil
     }
 
     static func relatedVideos(in json: [String: Any], excluding videoId: String) -> [YouTubeVideo] {
