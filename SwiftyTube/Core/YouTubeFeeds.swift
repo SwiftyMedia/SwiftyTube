@@ -44,12 +44,14 @@ public enum YouTubeFeeds: Sendable {
     public static func channelTabs(in json: [String: Any]) -> [YouTubeChannelTab] {
         tabRenderers(in: json).compactMap { tab in
             guard let title = tabTitle(tab) else { return nil }
-            let browse = (tab["endpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any]
+            let endpoint = tab["endpoint"] as? [String: Any]
+            let browse = endpoint?["browseEndpoint"] as? [String: Any]
             return YouTubeChannelTab(
                 title: title,
                 params: browse?["params"] as? String,
                 browseId: browse?["browseId"] as? String,
-                selected: tab["selected"] as? Bool ?? false
+                selected: tab["selected"] as? Bool ?? false,
+                url: InnerTubeDecode.string(at: ["commandMetadata", "webCommandMetadata", "url"], in: endpoint ?? [:])
             )
         }
     }
@@ -79,11 +81,39 @@ public struct YouTubeChannelTab: Sendable, Hashable, Codable {
     public let params: String?
     public let browseId: String?
     public let selected: Bool
+    /// The tab's web path, like "/@handle/videos".
+    public let url: String?
 
-    public init(title: String, params: String? = nil, browseId: String? = nil, selected: Bool = false) {
+    /// Which tab this is. Titles follow the account's language; the last
+    /// part of the web path doesn't.
+    public enum Kind: String, Sendable, CaseIterable {
+        case home = "featured"
+        case videos
+        case shorts
+        case live = "streams"
+        case releases
+        case podcasts
+        case playlists
+        case posts
+        case other
+    }
+
+    public var kind: Kind {
+        guard let last = url?.split(separator: "/").last else { return .other }
+        return Kind(rawValue: String(last)) ?? .other
+    }
+
+    public init(
+        title: String,
+        params: String? = nil,
+        browseId: String? = nil,
+        selected: Bool = false,
+        url: String? = nil
+    ) {
         self.title = title
         self.params = params
         self.browseId = browseId
         self.selected = selected
+        self.url = url
     }
 }

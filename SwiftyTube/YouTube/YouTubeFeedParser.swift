@@ -177,8 +177,24 @@ public enum YouTubeFeedParser: Sendable {
 
     /// Next-page token: `continuationCommand.token`, else `nextContinuationData`.
     public static func continuation(in json: [String: Any]) -> String? {
+        // The page's own list comes first. A channel header nests an About
+        // panel with a continuation of its own, and a walk over the whole
+        // response reached either one first depending on dictionary order.
+        let listKeys = [
+            "contents", "onResponseReceivedActions", "onResponseReceivedEndpoints",
+            "onResponseReceivedCommands", "continuationContents"
+        ]
+        for key in listKeys {
+            if let value = json[key], let token = firstContinuation(in: value) {
+                return token
+            }
+        }
+        return firstContinuation(in: json)
+    }
+
+    private static func firstContinuation(in value: Any) -> String? {
         var token: String?
-        walk(json) { renderer, key in
+        walk(value) { renderer, key in
             guard token == nil else { return }
             switch key {
             case "continuationItemRenderer":
@@ -261,7 +277,9 @@ let viewCount = InnerTubeDecode.runsTextTolerant(renderer["viewCountText"])
         return YouTubePlaylist(
             playlistId: playlistId,
             title: InnerTubeDecode.runsTextTolerant(renderer["title"]) ?? "",
-            thumbnailURL: InnerTubeDecode.thumbnailURLTolerant(renderer),
+            // `playlistRenderer` nests its images: thumbnails[0].thumbnails.
+            thumbnailURL: InnerTubeDecode.thumbnailURLTolerant(renderer)
+                ?? InnerTubeDecode.thumbnailURLTolerant((renderer["thumbnails"] as? [[String: Any]])?.first),
             videoCountText: count,
             channelTitle: byline?.title,
             channelId: byline?.channelId

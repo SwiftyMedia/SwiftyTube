@@ -23,7 +23,7 @@ extension YouTubeFeedParser {
             videoId: contentId,
             title: lockupTitle(meta) ?? "",
             channelTitle: info.channelTitle,
-            channelId: info.channelId,
+            channelId: info.channelId ?? lockupAvatarChannelId(lockup),
             durationSeconds: lockupDuration(lockup),
             thumbnailURL: lockupThumbnail(lockup),
             channelAvatarURL: lockupChannelAvatar(lockup),
@@ -45,7 +45,9 @@ extension YouTubeFeedParser {
             playlistId: contentId,
             title: lockupTitle(meta) ?? "",
             thumbnailURL: lockupThumbnail(lockup),
-            videoCountText: info.videoCount ?? info.viewCount,
+            // Channel-tab lockups carry the count only on the thumbnail
+            // badge ("3 videos"); their rows say "View full playlist".
+            videoCountText: collectionBadgeText(lockup) ?? info.videoCount ?? info.viewCount,
             channelTitle: info.channelTitle,
             channelId: info.channelId
         )
@@ -58,8 +60,14 @@ extension YouTubeFeedParser {
         ) ?? InnerTubeDecode.string(at: ["onTap", "innertubeCommand", "watchEndpoint", "videoId"], in: renderer)
         guard let videoId, !videoId.isEmpty else { return nil }
         let overlay = InnerTubeDecode.dict(at: ["overlayMetadata"], in: renderer) ?? [:]
+        // Channel Shorts tabs nest the image in `thumbnailViewModel`; the reel
+        // endpoint's first frame is the last resort.
         let sources = InnerTubeDecode.array(at: ["thumbnail", "sources"], in: renderer)
             ?? InnerTubeDecode.array(at: ["thumbnail", "thumbnails"], in: renderer)
+            ?? InnerTubeDecode.array(at: ["thumbnailViewModel", "thumbnailViewModel", "image", "sources"], in: renderer)
+            ?? InnerTubeDecode.array(
+                at: ["onTap", "innertubeCommand", "reelWatchEndpoint", "thumbnail", "thumbnails"], in: renderer
+            )
         return YouTubeVideo(
             videoId: videoId,
             title: InnerTubeDecode.string(at: ["primaryText", "content"], in: overlay) ?? "",
@@ -96,6 +104,9 @@ extension YouTubeFeedParser {
             for part in (row["metadataParts"] as? [[String: Any]]) ?? [] {
                 guard let text = InnerTubeDecode.dict(at: ["text"], in: part) else { continue }
                 let content = (text["content"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+                // "View full playlist" links to the playlist itself; it's an
+                // action label, not metadata.
+                if linksToPlaylist(text) { continue }
                 if let browseId = channelLink(in: text), info.channelId == nil {
                     info.channelTitle = info.channelTitle ?? (content.isEmpty ? nil : content)
                     info.channelId = browseId
@@ -119,11 +130,46 @@ extension YouTubeFeedParser {
         return info
     }
 
+    private static func linksToPlaylist(_ text: [String: Any]) -> Bool {
+        guard let runs = text["commandRuns"] as? [[String: Any]] else { return false }
+        return runs.contains { run in
+            InnerTubeDecode.string(at: ["onTap", "innertubeCommand", "browseEndpoint", "browseId"], in: run)?
+                .hasPrefix("VL") == true
+        }
+    }
+
+    /// The "3 videos" / "12 episodes" badge on a playlist's stacked thumbnail.
+    private static func collectionBadgeText(_ lockup: [String: Any]) -> String? {
+        guard let image = InnerTubeDecode.dict(at: ["contentImage", "collectionThumbnailViewModel"], in: lockup)
+        else { return nil }
+        var text: String?
+        walk(image) { renderer, key in
+            guard text == nil, key == "thumbnailBadgeViewModel",
+                  let badge = renderer["text"] as? String,
+                  badge.rangeOfCharacter(from: .decimalDigits) != nil else { return }
+            text = badge
+        }
+        return text
+    }
+
     private static func channelLink(in text: [String: Any]) -> String? {
         guard let runs = text["commandRuns"] as? [[String: Any]] else { return nil }
         return runs.compactMap { run -> String? in
             InnerTubeDecode.string(at: ["onTap", "innertubeCommand", "browseEndpoint", "browseId"], in: run)
         }.first { $0.hasPrefix("UC") }
+    }
+
+    /// Watch-next lockups name the channel without a link; the id is only
+    /// on the avatar's tap target.
+    static func lockupAvatarChannelId(_ lockup: [String: Any]) -> String? {
+        let browseId = InnerTubeDecode.string(
+            at: [
+                "metadata", "lockupMetadataViewModel", "image", "decoratedAvatarViewModel",
+                "rendererContext", "commandContext", "onTap", "innertubeCommand",
+                "browseEndpoint", "browseId"
+            ], in: lockup
+        )
+        return browseId?.hasPrefix("UC") == true ? browseId : nil
     }
 
     /// Channel avatar from lockup metadata rows (WEB client).

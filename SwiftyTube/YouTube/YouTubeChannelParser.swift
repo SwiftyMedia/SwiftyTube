@@ -10,7 +10,11 @@ import Foundation
 /// Parsers for a channel landing page (`browseId: "UC..."`).
 public enum YouTubeChannelParser: Sendable {
     public static func channelPage(in json: [String: Any]) -> YouTubeChannelPage {
-        let (channel, banner) = header(in: json)
+        let (parsed, banner) = header(in: json)
+        var channel = parsed
+        if let vanity = vanityHandle(in: json) {
+            channel?.handle = vanity
+        }
         return YouTubeChannelPage(
             channel: channel,
             bannerURL: banner,
@@ -55,11 +59,12 @@ public enum YouTubeChannelParser: Sendable {
         let title = page["pageTitle"] as? String
             ?? InnerTubeDecode.string(at: ["title", "dynamicTextViewModel", "text", "content"], in: viewModel)
             ?? ""
-        let counts = classifyCounts(metadataTexts(in: page))
+        let texts = metadataTexts(in: page)
+        let counts = classifyCounts(texts)
         let channel = YouTubeChannel(
             channelId: channelId(in: page),
             title: title,
-            handle: handle(in: page),
+            handle: handleText(in: texts) ?? handle(in: page),
             thumbnailURL: avatarURL(viewModel) ?? avatarURL(page),
             subscriberCountText: counts.subscribers,
             videoCountText: counts.videos,
@@ -173,12 +178,30 @@ public enum YouTubeChannelParser: Sendable {
         return id
     }
 
+    /// The channel's own handle from the page metadata
+    /// (`"vanityChannelUrl": "http://www.youtube.com/@AsmonTV"`).
+    private static func vanityHandle(in json: [String: Any]) -> String? {
+        guard let url = InnerTubeDecode.string(at: ["metadata", "channelMetadataRenderer", "vanityChannelUrl"], in: json),
+              let range = url.range(of: "/@") else { return nil }
+        let handle = url[range.upperBound...].split(separator: "/").first.map(String.init)
+        return handle?.isEmpty == false ? handle : nil
+    }
+
+    /// The header's "@handle" metadata row, as shown on the page.
+    private static func handleText(in texts: [String]) -> String? {
+        texts.first { $0.hasPrefix("@") && $0.count > 1 && !$0.contains(" ") }.map { String($0.dropFirst()) }
+    }
+
+    /// Last resort: a header link that carries a canonical URL. Signed-in
+    /// headers can have none, and attribution links may point at sister
+    /// channels, so the two sources above come first.
     private static func handle(in dict: [String: Any]) -> String? {
         var handle: String?
         YouTubeFeedParser.walk(dict) { renderer, key in
             guard handle == nil, key == "browseEndpoint" else { return }
             guard let canonical = renderer["canonicalBaseUrl"] as? String, canonical.hasPrefix("/@") else { return }
-            handle = String(canonical.dropFirst(2))
+            // Links into a tab ("/@Tectone/community") carry the tab too.
+            handle = canonical.dropFirst(2).split(separator: "/").first.map(String.init)
         }
         return handle
     }
