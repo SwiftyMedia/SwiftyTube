@@ -20,7 +20,8 @@ public enum YouTubeWatchParser: Sendable {
             isSubscribed: isSubscribed(in: json),
             transcriptParams: transcriptParams(in: json),
             commentsContinuation: commentsContinuation(in: json),
-            continuation: YouTubeFeedParser.continuation(in: json)
+            continuation: YouTubeFeedParser.continuation(in: json),
+            details: details(in: json)
         )
     }
 

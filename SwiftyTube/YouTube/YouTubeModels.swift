@@ -227,6 +227,9 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
     public var commentsContinuation: String?
     /// Continuation token for more related rows.
     public var continuation: String?
+    /// Description, upload date, subscriber count and hashtags.
+    /// `nil` when the response carried none of them.
+    public var details: YouTubeVideoDetails?
 
     public init(
         video: YouTubeVideo? = nil,
@@ -235,7 +238,8 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
         isSubscribed: Bool? = nil,
         transcriptParams: String? = nil,
         commentsContinuation: String? = nil,
-        continuation: String? = nil
+        continuation: String? = nil,
+        details: YouTubeVideoDetails? = nil
     ) {
         self.video = video
         self.related = related
@@ -244,6 +248,77 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
         self.transcriptParams = transcriptParams
         self.commentsContinuation = commentsContinuation
         self.continuation = continuation
+        self.details = details
+    }
+}
+
+/// The "more" section of a watch page: description text with its links,
+/// plus the dates and counts shown around it.
+public struct YouTubeVideoDetails: Sendable, Hashable, Codable {
+    /// Plain description text, exactly as YouTube displays it (long URLs
+    /// are shown shortened; their real target is in `descriptionLinks`).
+    public var description: String
+    /// Tappable ranges inside `description`.
+    public var descriptionLinks: [YouTubeTextLink]
+    /// Absolute upload date, e.g. "Oct 9, 2014" or "Premiered Oct 9, 2014".
+    public var dateText: String?
+    /// Relative upload date, e.g. "12 years ago".
+    public var relativeDateText: String?
+    /// Channel subscriber count, e.g. "285K subscribers".
+    public var subscriberCountText: String?
+    /// Hashtags shown above the title, e.g. "#swift".
+    public var hashtags: [String]
+
+    public init(
+        description: String = "",
+        descriptionLinks: [YouTubeTextLink] = [],
+        dateText: String? = nil,
+        relativeDateText: String? = nil,
+        subscriberCountText: String? = nil,
+        hashtags: [String] = []
+    ) {
+        self.description = description
+        self.descriptionLinks = descriptionLinks
+        self.dateText = dateText
+        self.relativeDateText = relativeDateText
+        self.subscriberCountText = subscriberCountText
+        self.hashtags = hashtags
+    }
+}
+
+/// A tappable range inside YouTube text (descriptions, comments).
+public struct YouTubeTextLink: Sendable, Hashable, Codable {
+    /// Start of the range in UTF-16 code units, as YouTube sends it.
+    public var startIndex: Int
+    /// Length of the range in UTF-16 code units.
+    public var length: Int
+    public var target: Target
+
+    public enum Target: Sendable, Hashable, Codable {
+        /// External link; YouTube's `/redirect?q=` wrapper is removed.
+        case url(String)
+        /// A video, optionally at a time. Description timestamps point at
+        /// the current video with `startSeconds` set.
+        case video(videoId: String, startSeconds: Int?)
+        /// A channel, playlist or hashtag page.
+        case browse(browseId: String, params: String?)
+    }
+
+    public init(startIndex: Int, length: Int, target: Target) {
+        self.startIndex = startIndex
+        self.length = length
+        self.target = target
+    }
+
+    /// The link's range in `text`, or nil when the offsets don't fit it.
+    public func range(in text: String) -> Range<String.Index>? {
+        let utf16 = text.utf16
+        guard startIndex >= 0, length > 0, startIndex + length <= utf16.count,
+              let lower = utf16.index(utf16.startIndex, offsetBy: startIndex, limitedBy: utf16.endIndex),
+              let upper = utf16.index(lower, offsetBy: length, limitedBy: utf16.endIndex),
+              let start = lower.samePosition(in: text),
+              let end = upper.samePosition(in: text) else { return nil }
+        return start..<end
     }
 }
 
