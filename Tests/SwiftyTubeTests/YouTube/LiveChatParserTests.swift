@@ -183,8 +183,8 @@ struct LiveChatParserTests {
         #expect(page.actions.isEmpty)
     }
 
-    @Test("Initial token from /next; replays skipped")
-    func initialContinuation() {
+    @Test("Chat source from /next: live, replay, or disabled with a reason")
+    func chatSource() {
         let live = jsonObject(#"""
         { "contents": { "twoColumnWatchNextResults": { "conversationBar": { "liveChatRenderer": {
           "continuations": [{ "reloadContinuationData": { "continuation": "START" } }]
@@ -196,9 +196,78 @@ struct LiveChatParserTests {
           "continuations": [{ "reloadContinuationData": { "continuation": "REPLAY" } }]
         } } } } }
         """#)
-        #expect(LiveChatParser.initialContinuation(inNext: live) == "START")
-        #expect(LiveChatParser.initialContinuation(inNext: replay) == nil)
-        #expect(YouTubeWatchParser.watch(in: live, videoId: "x").liveChatContinuation == "START")
+        let disabled = jsonObject(#"""
+        { "contents": { "twoColumnWatchNextResults": { "conversationBar": { "conversationBarRenderer": {
+          "availabilityMessage": { "messageRenderer": { "text": { "runs": [
+            { "text": "Chat is disabled for this live stream." }
+          ] } } }
+        } } } } }
+        """#)
+        #expect(LiveChatParser.source(inNext: live) == LiveChatSource(continuation: "START", isReplay: false))
+        #expect(LiveChatParser.source(inNext: replay) == LiveChatSource(continuation: "REPLAY", isReplay: true))
+        #expect(LiveChatParser.source(inNext: disabled) == nil)
+
+        let liveWatch = YouTubeWatchParser.watch(in: live, videoId: "x")
+        #expect(liveWatch.liveChat?.continuation == "START")
+        #expect(liveWatch.chatUnavailableMessage == nil)
+        let disabledWatch = YouTubeWatchParser.watch(in: disabled, videoId: "x")
+        #expect(disabledWatch.liveChat == nil)
+        #expect(disabledWatch.chatUnavailableMessage == "Chat is disabled for this live stream.")
+    }
+
+    @Test("Replay batches: offsets, next and seek tokens, replay views")
+    func replayPage() {
+        let json = jsonObject(#"""
+        { "continuationContents": { "liveChatContinuation": {
+          "isReplay": true,
+          "continuations": [
+            { "liveChatReplayContinuationData": { "timeUntilLastMessageMsec": 5000, "continuation": "NEXT" } },
+            { "playerSeekContinuationData": { "continuation": "SEEK" } }
+          ],
+          "header": { "liveChatHeaderRenderer": { "viewSelector": { "sortFilterSubMenuRenderer": { "subMenuItems": [
+            { "title": "Top chat replay", "selected": true,
+              "continuation": { "reloadContinuationData": { "continuation": "TOP" } } },
+            { "title": "Live chat replay", "selected": false,
+              "continuation": { "reloadContinuationData": { "continuation": "ALL" } } }
+          ] } } } },
+          "actions": [
+            { "replayChatItemAction": { "videoOffsetTimeMsec": "13906", "actions": [
+              { "addChatItemAction": { "item": { "liveChatTextMessageRenderer": {
+                "id": "late", "authorName": { "simpleText": "@b" }, "message": { "runs": [{ "text": "second" }] }
+              } } } }
+            ] } },
+            { "replayChatItemAction": { "videoOffsetTimeMsec": "0", "actions": [
+              { "addChatItemAction": { "item": { "liveChatViewerEngagementMessageRenderer": {
+                "id": "welcome", "message": { "runs": [{ "text": "Live chat replay is on." }] }
+              } } } }
+            ] } },
+            { "replayChatItemAction": { "videoOffsetTimeMsec": "56579", "actions": [
+              { "addBannerToLiveChatCommand": { "bannerRenderer": {} } }
+            ] } },
+            { "replayChatItemAction": { "videoOffsetTimeMsec": "13787", "actions": [
+              { "addChatItemAction": { "item": { "liveChatTextMessageRenderer": {
+                "id": "early", "authorName": { "simpleText": "@a" }, "message": { "runs": [{ "text": "first" }] }
+              } } } }
+            ] } }
+          ]
+        } } }
+        """#)
+        let page = LiveChatParser.replayPage(in: json)
+        #expect(page.continuation == "NEXT")
+        #expect(page.seekContinuation == "SEEK")
+        #expect(page.viewOptions.map(\.title) == ["Top chat replay", "Live chat replay"])
+        #expect(page.viewOptions.first?.continuation == "TOP")
+        // Sorted by offset; the pinned banner isn't a message.
+        #expect(page.items.map(\.offset) == [0, 13.787, 13.906])
+        let ids = page.items.compactMap { item -> String? in
+            if case .add(let message) = item.action { return message.id }
+            return nil
+        }
+        #expect(ids == ["welcome", "early", "late"])
+
+        let ended = LiveChatParser.replayPage(in: jsonObject(#"{ "responseContext": {} }"#))
+        #expect(ended.items.isEmpty)
+        #expect(ended.continuation == nil)
     }
 
     @Test("Sent message echo")

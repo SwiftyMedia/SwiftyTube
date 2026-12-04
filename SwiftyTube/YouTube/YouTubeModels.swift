@@ -230,8 +230,10 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
     /// Description, upload date, subscriber count and hashtags.
     /// `nil` when the response carried none of them.
     public var details: YouTubeVideoDetails?
-    /// First `get_live_chat` token while the video is broadcasting.
-    public var liveChatContinuation: String?
+    /// Live chat while broadcasting, chat replay once the stream has ended.
+    public var liveChat: LiveChatSource?
+    /// Why a live stream has no chat, as YouTube words it.
+    public var chatUnavailableMessage: String?
 
     public init(
         video: YouTubeVideo? = nil,
@@ -242,7 +244,8 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
         commentsContinuation: String? = nil,
         continuation: String? = nil,
         details: YouTubeVideoDetails? = nil,
-        liveChatContinuation: String? = nil
+        liveChat: LiveChatSource? = nil,
+        chatUnavailableMessage: String? = nil
     ) {
         self.video = video
         self.related = related
@@ -252,7 +255,8 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
         self.commentsContinuation = commentsContinuation
         self.continuation = continuation
         self.details = details
-        self.liveChatContinuation = liveChatContinuation
+        self.liveChat = liveChat
+        self.chatUnavailableMessage = chatUnavailableMessage
     }
 }
 

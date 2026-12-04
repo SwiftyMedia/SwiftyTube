@@ -7,19 +7,35 @@
 
 import Foundation
 
-/// Parses `live_chat/get_live_chat` responses and finds the chat in `/next`.
+/// Parses `live_chat/get_live_chat` and `get_live_chat_replay` responses and
+/// finds the chat in `/next`.
 public enum LiveChatParser {
-    /// First chat token from a `/next` response, or nil when the video has
-    /// no live chat. Chat replays of finished streams are skipped: they
-    /// use a different endpoint that follows the playback position.
-    public static func initialContinuation(inNext json: [String: Any]) -> String? {
-        var token: String?
+    /// Where the chat starts, from a `/next` response: live chat while the
+    /// video is broadcasting, chat replay for finished streams and
+    /// premieres. Nil when the video has no chat.
+    public static func source(inNext json: [String: Any]) -> LiveChatSource? {
+        var source: LiveChatSource?
         YouTubeFeedParser.walk(json) { renderer, key in
-            guard token == nil, key == "liveChatRenderer", renderer["isReplay"] as? Bool != true else { return }
+            guard source == nil, key == "liveChatRenderer" else { return }
             let continuations = renderer["continuations"] as? [[String: Any]] ?? []
-            token = continuations.lazy.compactMap { continuationAndTimeout(from: $0)?.token }.first
+            guard let token = continuations.lazy.compactMap({ continuationAndTimeout(from: $0)?.token }).first
+            else { return }
+            source = LiveChatSource(continuation: token, isReplay: renderer["isReplay"] as? Bool ?? false)
         }
-        return token
+        return source
+    }
+
+    /// Why a stream has no chat ("Chat is disabled for this live stream."),
+    /// from a `/next` response.
+    public static func unavailableMessage(inNext json: [String: Any]) -> String? {
+        var message: String?
+        YouTubeFeedParser.walk(json) { renderer, key in
+            guard message == nil, key == "conversationBarRenderer" else { return }
+            message = InnerTubeDecode.runsTextTolerant(InnerTubeDecode.value(
+                at: ["availabilityMessage", "messageRenderer", "text"], in: renderer
+            ))
+        }
+        return message
     }
 
     public static func page(in json: [String: Any]) -> LiveChatPage {
@@ -40,6 +56,37 @@ public enum LiveChatParser {
             viewOptions: viewOptions(in: chat)
         )
         readActionPanel(chat["actionPanel"] as? [String: Any], into: &page)
+        return page
+    }
+
+    public static func replayPage(in json: [String: Any]) -> LiveChatReplayPage {
+        guard let chat = InnerTubeDecode.dict(
+            at: ["continuationContents", "liveChatContinuation"], in: json
+        ) else {
+            return LiveChatReplayPage()
+        }
+
+        var page = LiveChatReplayPage(viewOptions: viewOptions(in: chat))
+        for wrapper in chat["continuations"] as? [[String: Any]] ?? [] {
+            if let token = InnerTubeDecode.string(at: ["liveChatReplayContinuationData", "continuation"], in: wrapper) {
+                page.continuation = token
+            } else if let token = InnerTubeDecode.string(at: ["playerSeekContinuationData", "continuation"], in: wrapper) {
+                page.seekContinuation = token
+            }
+        }
+
+        // Each entry wraps the actions that happened at one point in the video.
+        for entry in chat["actions"] as? [[String: Any]] ?? [] {
+            guard let replay = entry["replayChatItemAction"] as? [String: Any],
+                  let offsetMs = InnerTubeDecode.intFromStringOrInt(replay["videoOffsetTimeMsec"]) else { continue }
+            let offset = TimeInterval(offsetMs) / 1000
+            for inner in replay["actions"] as? [[String: Any]] ?? [] {
+                if let action = action(from: inner) {
+                    page.items.append(LiveChatReplayItem(offset: offset, action: action))
+                }
+            }
+        }
+        page.items.sort { $0.offset < $1.offset }
         return page
     }
 

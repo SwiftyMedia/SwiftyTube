@@ -22,7 +22,8 @@ public enum YouTubeWatchParser: Sendable {
             commentsContinuation: commentsContinuation(in: json),
             continuation: YouTubeFeedParser.continuation(in: json),
             details: details(in: json),
-            liveChatContinuation: LiveChatParser.initialContinuation(inNext: json)
+            liveChat: LiveChatParser.source(inNext: json),
+            chatUnavailableMessage: LiveChatParser.unavailableMessage(inNext: json)
         )
     }
 

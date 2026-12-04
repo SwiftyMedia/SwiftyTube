@@ -136,6 +136,56 @@ public struct LiveChatInput: Sendable, Hashable {
     }
 }
 
+/// Where a video's chat starts, from its `/next` response.
+public struct LiveChatSource: Sendable, Hashable, Codable {
+    public var continuation: String
+    /// Chat replay of a finished stream or premiere. Load it with
+    /// `liveChatReplay(continuation:playerOffset:)` and show each message
+    /// when playback reaches its offset.
+    public var isReplay: Bool
+
+    public init(continuation: String, isReplay: Bool) {
+        self.continuation = continuation
+        self.isReplay = isReplay
+    }
+}
+
+/// A replayed chat action and when it happened in the video.
+public struct LiveChatReplayItem: Sendable, Hashable {
+    /// Seconds from the start of the video.
+    public var offset: TimeInterval
+    public var action: LiveChatAction
+
+    public init(offset: TimeInterval, action: LiveChatAction) {
+        self.offset = offset
+        self.action = action
+    }
+}
+
+/// One `get_live_chat_replay` response: a batch of messages around the
+/// requested position, in offset order.
+public struct LiveChatReplayPage: Sendable {
+    public var items: [LiveChatReplayItem]
+    /// The batch after this one; nil at the end of the replay.
+    public var continuation: String?
+    /// Reloads around a new position after the viewer seeks.
+    public var seekContinuation: String?
+    /// "Top chat replay" / "Live chat replay".
+    public var viewOptions: [LiveChatViewOption]
+
+    public init(
+        items: [LiveChatReplayItem] = [],
+        continuation: String? = nil,
+        seekContinuation: String? = nil,
+        viewOptions: [LiveChatViewOption] = []
+    ) {
+        self.items = items
+        self.continuation = continuation
+        self.seekContinuation = seekContinuation
+        self.viewOptions = viewOptions
+    }
+}
+
 /// One `get_live_chat` response.
 public struct LiveChatPage: Sendable {
     public var actions: [LiveChatAction]
