@@ -114,8 +114,12 @@ extension YouTubeFeedParser {
                 }
                 guard !content.isEmpty else { continue }
                 let lower = content.lowercased()
-                if lower.contains("view") || lower.contains("subscriber") {
+                if lower.contains("view") || lower.contains("subscriber") || lower.contains("watching") {
                     info.viewCount = info.viewCount ?? content
+                } else if info.channelTitle != nil, isBareCount(content) {
+                    // Watch-next lockups give the count alone ("289K"),
+                    // next to a short date ("1d ago").
+                    info.viewCount = info.viewCount ?? "\(content) views"
                 } else if lower.contains("video") {
                     info.videoCount = info.videoCount ?? content
                 } else if lower.contains("ago") {
@@ -128,6 +132,11 @@ extension YouTubeFeedParser {
             }
         }
         return info
+    }
+
+    /// "289K", "1.2B", "8,512": a number with at most a K/M/B suffix.
+    private static func isBareCount(_ text: String) -> Bool {
+        text.range(of: #"^\d[\d.,]*\s?[KMB]?$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     private static func linksToPlaylist(_ text: [String: Any]) -> Bool {

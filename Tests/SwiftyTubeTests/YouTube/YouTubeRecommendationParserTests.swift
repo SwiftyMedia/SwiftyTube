@@ -182,4 +182,50 @@ struct YouTubeRecommendationParserTests {
         #expect(page.videos.map(\.videoId) == ["r9"])
         #expect(page.continuation == nil)
     }
+
+    @Test(
+        "Watch-next rows: a bare count is the view count, not the date",
+        arguments: [
+            CompactRow(channel: "Tectone", views: "289K", date: "1d ago", expectedViews: "289K views"),
+            CompactRow(channel: "Rick Astley", views: "1.1B", date: "17y ago", expectedViews: "1.1B views"),
+            CompactRow(channel: "Some Stream", views: "1.2K watching", date: "Started 2h ago", expectedViews: "1.2K watching"),
+            // A channel named with digits alone is still the channel.
+            CompactRow(channel: "1975", views: "52K", date: "3w ago", expectedViews: "52K views")
+        ]
+    )
+    func compactRelatedMetadata(_ row: CompactRow) throws {
+        // Shaped like a guest watch-next lockup (Dec 2026): the channel has
+        // no link, and count and date share the second row.
+        let json = jsonObject(#"""
+        { "items": [{ "lockupViewModel": {
+            "contentId": "r1",
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": { "lockupMetadataViewModel": {
+                "title": { "content": "Related" },
+                "metadata": { "contentMetadataViewModel": { "metadataRows": [
+                    { "metadataParts": [{ "text": { "content": "\#(row.channel)" } }] },
+                    { "metadataParts": [
+                        { "text": { "content": "\#(row.views)" } },
+                        { "text": { "content": "\#(row.date)" } }
+                    ] }
+                ] } }
+            } }
+        } }] }
+        """#)
+        let video = try #require(YouTubeFeedParser.videos(in: json).first)
+        #expect(video.channelTitle == row.channel)
+        #expect(video.viewCountText == row.expectedViews)
+        #expect(video.publishedTimeText == row.date)
+    }
+}
+
+/// One watch-next row: its channel, count and date parts, and the view
+/// count expected back.
+struct CompactRow: Sendable, CustomTestStringConvertible {
+    let channel: String
+    let views: String
+    let date: String
+    let expectedViews: String
+
+    var testDescription: String { "\(channel) • \(views) • \(date)" }
 }
