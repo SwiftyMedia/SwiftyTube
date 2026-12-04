@@ -226,7 +226,38 @@ struct YouTubeFeedParserTests {
         { "x": { "continuations": [{ "nextContinuationData": { "continuation": "OLD" } }] } }
         """#)
         #expect(YouTubeFeedParser.continuation(in: legacy) == "OLD")
+        let viewModel = feedJSON(#"""
+        { "contents": [{ "continuationItemViewModel": {
+            "trigger": "CONTINUATION_TRIGGER_ON_ITEM_SHOWN",
+            "continuationCommand": { "innertubeCommand": {
+                "continuationCommand": { "token": "VM", "request": "CONTINUATION_REQUEST_TYPE_BROWSE" } } } } }] }
+        """#)
+        #expect(YouTubeFeedParser.continuation(in: viewModel) == "VM")
         #expect(YouTubeFeedParser.continuation(in: [:]) == nil)
+    }
+
+    @Test("Playlist total comes from the sidebar, old header or page header")
+    func playlistVideoCount() {
+        let sidebar = feedJSON(#"""
+        { "sidebar": { "playlistSidebarRenderer": { "items": [{ "playlistSidebarPrimaryInfoRenderer": {
+            "stats": [{ "runs": [{ "text": "1,923" }, { "text": " videos" }] }, { "simpleText": "No views" }] } }] } } }
+        """#)
+        #expect(YouTubeFeedParser.playlistVideoCount(in: sidebar) == 1923)
+        let oldHeader = feedJSON(#"""
+        { "header": { "playlistHeaderRenderer": { "numVideosText": { "runs": [{ "text": "5 videos" }] } } } }
+        """#)
+        #expect(YouTubeFeedParser.playlistVideoCount(in: oldHeader) == 5)
+        let pageHeader = feedJSON(#"""
+        { "header": { "pageHeaderRenderer": { "content": { "pageHeaderViewModel": { "metadata": {
+            "contentMetadataViewModel": { "metadataRows": [
+                { "metadataParts": [{ "text": { "content": "by Music" } }] },
+                { "metadataParts": [{ "text": { "content": "Playlist" } }, { "text": { "content": "182 videos" } },
+                    { "text": { "content": "1,045,680,820 views" } }] }
+            ] } } } } } } }
+        """#)
+        #expect(YouTubeFeedParser.playlistVideoCount(in: pageHeader) == 182)
+        #expect(YouTubeFeedParser.playlistVideoCount(in: [:]) == nil)
+        #expect(YouTubeFeedParser.leadingCount(in: "No videos") == nil)
     }
 
     @Test("Duplicate video ids collapse to one row")

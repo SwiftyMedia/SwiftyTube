@@ -200,6 +200,11 @@ public enum YouTubeFeedParser: Sendable {
                 token = InnerTubeDecode.string(
                     at: ["continuationEndpoint", "continuationCommand", "token"], in: renderer
                 )
+            case "continuationItemViewModel":
+                // Newer playlist pages (lockupViewModel rows) end with this.
+                token = InnerTubeDecode.string(
+                    at: ["continuationCommand", "innertubeCommand", "continuationCommand", "token"], in: renderer
+                )
             case "nextContinuationData", "reloadContinuationData":
                 token = renderer["continuation"] as? String
             default:
