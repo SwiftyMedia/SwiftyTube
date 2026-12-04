@@ -75,13 +75,14 @@ enum RequestBuilder: Sendable {
         trackingUrl: String,
         client: YouTubeClient,
         auth: AuthState,
-        playlistId: String? = nil
+        playlistId: String? = nil,
+        cpn: String? = nil
     ) -> URLRequest? {
         guard var components = URLComponents(string: trackingUrl) else { return nil }
 
         var queryItems = components.queryItems ?? []
         queryItems.append(URLQueryItem(name: "c", value: client.clientName))
-        queryItems.append(URLQueryItem(name: "cpn", value: Self.randomCpn()))
+        queryItems.append(URLQueryItem(name: "cpn", value: cpn ?? Self.randomCpn()))
         queryItems.append(URLQueryItem(name: "ver", value: "2"))
         if let playlistId {
             queryItems.append(URLQueryItem(name: "list", value: playlistId))
@@ -140,6 +141,18 @@ enum RequestBuilder: Sendable {
         var watchedSeconds: Int
         var durationSeconds: Int
         var playlistId: String?
+        /// The playback's nonce, shared with its playback ping; random when nil.
+        var cpn: String?
+        /// Stretches watched since the last ping (`st`/`et`); nil reports
+        /// 0 to `watchedSeconds`.
+        var segments: [ClosedRange<Double>]?
+        /// Where playback is now, in seconds (`cmt`).
+        var mediaTime: Double?
+        var state = "playing"
+        /// Seconds since the playback started (`rt`).
+        var realTime: Double?
+        /// The playback's last ping (`final=1`).
+        var isFinal = false
     }
 
     /// `api/stats/watchtime` beacon — POST form `session_token` plus the
@@ -205,10 +218,19 @@ enum RequestBuilder: Sendable {
             items[key] = value
         }
         // Playback state is authoritative — always reflect what we send.
-        items["st"] = "0"
-        items["et"] = String(format: "%.3f", Double(watchedSeconds))
-        items["len"] = String(format: "%.3f", Double(durationSeconds))
-        items["state"] = "playing"
+        if let segments = beacon.segments, !segments.isEmpty {
+            items["st"] = segments.map { seconds($0.lowerBound) }.joined(separator: ",")
+            items["et"] = segments.map { seconds($0.upperBound) }.joined(separator: ",")
+        } else {
+            items["st"] = "0"
+            items["et"] = seconds(Double(watchedSeconds))
+        }
+        items["len"] = seconds(Double(durationSeconds))
+        items["state"] = beacon.state
+        if let cpn = beacon.cpn { items["cpn"] = cpn }
+        if let mediaTime = beacon.mediaTime { items["cmt"] = seconds(mediaTime) }
+        if let realTime = beacon.realTime { items["rt"] = seconds(realTime) }
+        if beacon.isFinal { items["final"] = "1" }
         items["docid"] = videoId
         items["c"] = client.clientName
         items["cver"] = client.clientVersion
@@ -280,6 +302,11 @@ enum RequestBuilder: Sendable {
         return request
     }
 
+    /// Stats params give seconds with three decimals.
+    private static func seconds(_ value: Double) -> String {
+        String(format: "%.3f", value)
+    }
+
     private static func randomEventId() -> String {
         let chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
         return (0 ..< 22).map { _ in chars.randomElement()! }.map(String.init).joined()
@@ -287,7 +314,8 @@ enum RequestBuilder: Sendable {
 
     private static let cpnChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
 
-    private static func randomCpn() -> String {
+    /// A client playback nonce: 16 URL-safe characters.
+    static func randomCpn() -> String {
         (0 ..< 16).map { _ in cpnChars.randomElement()! }.map(String.init).joined()
     }
 }

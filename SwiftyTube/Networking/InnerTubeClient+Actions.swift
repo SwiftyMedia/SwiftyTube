@@ -534,23 +534,38 @@ public extension InnerTubeClient {
         playlistId: String? = nil,
         client: YouTubeClient? = nil
     ) async throws {
+        try await sendPlaybackPing(trackingUrl: trackingUrl, playlistId: playlistId, client: client, cpn: nil)
+    }
+}
+
+extension InnerTubeClient {
+    /// Stats URLs come back on the `s.` host; canonicalize to this client's
+    /// service host — beacons sent to `s.` with web Origin/Referer headers
+    /// are accepted (204) but not recorded.
+    func canonicalStatsURL(_ trackingUrl: String) -> String {
+        guard var components = URLComponents(string: trackingUrl),
+              components.host?.hasPrefix("s.") == true,
+              let serviceHost = URLComponents(string: config.service.origin)?.host else { return trackingUrl }
+        components.host = serviceHost
+        return components.url?.absoluteString ?? trackingUrl
+    }
+
+    /// The `api/stats/playback` ping; `cpn` ties it to the watchtime pings
+    /// that follow (random when nil).
+    func sendPlaybackPing(
+        trackingUrl: String,
+        playlistId: String?,
+        client: YouTubeClient?,
+        cpn: String?
+    ) async throws {
         let client = client ?? config.defaultClient
-        // Stats URLs come back on the `s.` host; canonicalize to this
-        // client's service host — beacons sent to `s.` with web
-        // Origin/Referer headers are accepted (204) but not recorded.
-        var trackingUrl = trackingUrl
-        if var components = URLComponents(string: trackingUrl),
-           components.host?.hasPrefix("s.") == true,
-           let serviceHost = URLComponents(string: config.service.origin)?.host {
-            components.host = serviceHost
-            trackingUrl = components.url?.absoluteString ?? trackingUrl
-        }
         guard let request = RequestBuilder.buildPlaybackTrackingRequest(
             config: config,
-            trackingUrl: trackingUrl,
+            trackingUrl: canonicalStatsURL(trackingUrl),
             client: client,
             auth: auth,
-            playlistId: playlistId
+            playlistId: playlistId,
+            cpn: cpn
         ) else {
             SwiftyTubeLog.error("Failed to build playback tracking request")
             throw InnerTubeError.invalidResponse

@@ -239,6 +239,32 @@ try await tube.recordWatch(videoId: id)                 // mark watched, no play
 // mobile-client stats URLs are accepted but never recorded.
 ```
 
+### Watch time
+
+`YouTubeWatchTimeReporter` reports one playback the way the web player does,
+so history shows how far you got and other devices resume there. Build it
+from the raw WEB `/player` response (nil when signed out: no stats URLs),
+feed it the position about once a second, and finish it when the video closes:
+
+```swift
+let json = try await tube.player(videoId: id, client: .web)
+guard let reporter = YouTubeWatchTimeReporter(client: tube, playerResponse: json,
+                                              playlistId: playlistId) else { return }
+// every second while the video is open:
+await reporter.update(position: seconds, isPlaying: isPlaying, speed: rate)
+// when it closes or another video starts:
+await reporter.finish(position: seconds)
+```
+
+The first `update` while playing sends `api/stats/playback` (the history
+entry). `api/stats/watchtime` pings follow after 10, 20 and 30 seconds of
+playback, then every 40, and on pause; each carries the stretches watched
+since the last one (`st`/`et`, seeks split them), the position (`cmt`) and
+the state. All of them share one `cpn`. Live streams get the playback ping
+only. The XSRF token comes from the watch page's `ytcfg` (`tube.ytcfg()`,
+cached 10 minutes); `YouTubeYtcfg.fromWatchPageHTML` skips the page's
+key-value `ytcfg.set('…', …)` calls and uses the object that has `XSRF_TOKEN`.
+
 ## Shorts
 
 Shorts come through the same parsers as `YouTubeFeedParser.videos` with `isShort` set.
@@ -270,6 +296,11 @@ if let url = YouTubeTranscript.json3URL(from: track!.baseURL) {
     let cues = YouTubeTranscript.segments(fromJSON3: data)
 }
 ```
+
+Styled uploads send each cue once per outline pen and pad words with
+zero-width spaces; `segments(fromJSON3:)` keeps one copy of a cue per start
+time and strips the padding. A signed-in WEB player response's track URLs
+work too.
 
 `YouTubeWatchParser.watch(...).transcriptParams` and
 `tube.transcript(params:)` remain available for signed-in callers that can supply a
@@ -343,6 +374,24 @@ now), `.isLiveContent` (a live stream or premiere, past or present),
 
 On the watch page, `watch.video?.isLive` is set while broadcasting, and
 `viewCountText` reads "1,234 watching now".
+
+## HLS for any video
+
+Players that only take HLS, such as AVPlayer for picture in picture and
+AirPlay, can get an HLS playlist for ordinary videos too. The iOS and visionOS
+clients return one with every `/player` response, and it plays without a PO
+token (checked December 2026):
+
+```swift
+let url = try await StreamFallback.resolveHLSManifest(videoId: id, using: tube)
+let item = AVPlayerItem(url: URL(string: url)!)
+```
+
+Each client in `StreamFallback.hlsManifestClients` is tried in turn, and its
+manifest is fetched once to check it works. Pass `clients:` to try others.
+Throws `UpcomingLiveStreamError` for a stream that hasn't started, else the last
+client's error. As with live streams, load the multivariant playlist itself:
+the variants reference separate audio renditions.
 
 ## Live chat
 

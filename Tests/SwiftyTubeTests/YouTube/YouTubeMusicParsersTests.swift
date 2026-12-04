@@ -163,6 +163,23 @@ struct YtcfgSearchParamsTests {
         #expect(cfg != nil)
     }
 
+    @Test("ytcfg is found past the page's earlier key-value ytcfg.set calls")
+    func ytcfgAfterKeyValueCalls() {
+        // Shaped like a watch page (Dec 2026): a string-key call comes
+        // first, and a later object is JavaScript, not JSON.
+        let html = #"""
+        <script>ytcfg.set('EMERGENCY_BASE_URL', '\/error_204?t\x3djserror');</script>
+        <script>ytcfg.set({"CLIENT_CANARY_STATE":"none","XSRF_FIELD_NAME":"session_token",
+          "XSRF_TOKEN":"tok456","PAGE_CL":1035958642});</script>
+        <script>ytcfg.set("initialInnerWidth",window.innerWidth);
+        ytcfg.set({"CSI_SERVICE_NAME": 'youtube', "TIMING_INFO": {"cver": "2.0"}});</script>
+        """#
+        let cfg = YouTubeYtcfg.fromWatchPageHTML(html)
+        #expect(cfg?.xsrfToken == "tok456")
+        #expect(cfg?.pageCL == "1035958642")
+        #expect(YouTubeYtcfg.ytcfgJSONObjects(in: html).count == 2)
+    }
+
     @Test("Music search filter params match ytmusicapi fragments")
     func searchParams() {
         #expect(YouTubeMusicSearchFilter.songs.searchParams() == "EgWKAQIIAWoMEA4QChADEAQQCRAF")

@@ -30,6 +30,14 @@ struct InnerTubeLiveTests {
         #expect(auth.visitorData != nil)
     }
 
+    @Test("An ordinary video has a working HLS manifest")
+    func videoHLSManifest() async throws {
+        let client = InnerTubeClient(config: .youtube)
+        let url = try await StreamFallback.resolveHLSManifest(videoId: "dQw4w9WgXcQ", using: client)
+        let playlist = try await HLSMultivariantPlaylist.fetch(url: url)
+        #expect(!HLSMultivariantPlaylist.variants(in: playlist).isEmpty)
+    }
+
     @Test("YouTube Music search returns contents")
     func musicSearch() async throws {
         let client = InnerTubeClient(config: .music)

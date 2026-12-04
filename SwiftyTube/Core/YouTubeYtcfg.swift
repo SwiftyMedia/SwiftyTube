@@ -43,14 +43,21 @@ public struct YouTubeYtcfg: Sendable, Hashable {
 
 public extension YouTubeYtcfg {
     /// Pulls the `ytcfg.set({...})` object out of watch-page HTML and decodes
-    /// the fields the stats endpoints consume. Returns nil when the page has
-    /// no ytcfg block (consent wall, error page).
+    /// the fields the stats endpoints consume. The page makes several
+    /// `ytcfg.set` calls; the one with `XSRF_TOKEN` wins, else the first that
+    /// parses. Returns nil when the page has no ytcfg block (consent wall,
+    /// error page).
     static func fromWatchPageHTML(_ html: String) -> YouTubeYtcfg? {
-        guard let json = ytcfgJSON(in: html),
-              let data = json.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return nil }
-        return from(object)
+        var first: YouTubeYtcfg?
+        for json in ytcfgJSONObjects(in: html) {
+            guard let data = json.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { continue }
+            let cfg = from(object)
+            if cfg.xsrfToken != nil { return cfg }
+            first = first ?? cfg
+        }
+        return first
     }
 
     /// Decodes a parsed ytcfg dictionary (also accepts the full
@@ -59,6 +66,8 @@ public extension YouTubeYtcfg {
         func string(_ keys: String...) -> String? {
             for key in keys {
                 if let value = object[key] as? String, !value.isEmpty { return value }
+                // `PAGE_CL` is a bare number on today's pages.
+                if let number = object[key] as? NSNumber { return number.stringValue }
             }
             return nil
         }
@@ -76,20 +85,39 @@ public extension YouTubeYtcfg {
         )
     }
 
-    /// Extracts the balanced `{...}` argument of the first `ytcfg.set(` call.
+    /// The balanced `{...}` argument of the first `ytcfg.set(` call that
+    /// takes an object.
     static func ytcfgJSON(in html: String) -> String? {
-        guard let range = html.range(of: "ytcfg.set(") else { return nil }
-        var index = range.upperBound
-        // Skip whitespace and an optional opening paren.
-        while index < html.endIndex, html[index] == " " || html[index] == "\n" || html[index] == "\t" {
-            index = html.index(after: index)
+        ytcfgJSONObjects(in: html).first
+    }
+
+    /// The `{...}` arguments of every `ytcfg.set(` call that takes an object,
+    /// in page order. Calls like `ytcfg.set('EMERGENCY_BASE_URL', …)`, which
+    /// today's watch page makes first, are skipped.
+    static func ytcfgJSONObjects(in html: String) -> [String] {
+        var objects: [String] = []
+        var searchStart = html.startIndex
+        while let call = html.range(of: "ytcfg.set(", options: .literal, range: searchStart ..< html.endIndex) {
+            searchStart = call.upperBound
+            var index = call.upperBound
+            while index < html.endIndex, html[index].isWhitespace {
+                index = html.index(after: index)
+            }
+            guard index < html.endIndex, html[index] == "{",
+                  let end = balancedObjectEnd(in: html, from: index) else { continue }
+            objects.append(String(html[index ..< end]))
+            searchStart = end
         }
-        guard index < html.endIndex, html[index] == "{" else { return nil }
+        return objects
+    }
+
+    /// Where the object opening at `start` closes, skipping braces inside
+    /// double-quoted strings; nil when it never does.
+    private static func balancedObjectEnd(in html: String, from start: String.Index) -> String.Index? {
         var depth = 0
         var inString = false
         var escaped = false
-        var end = html.endIndex
-        var cursor = index
+        var cursor = start
         while cursor < html.endIndex {
             let ch = html[cursor]
             if inString {
@@ -107,13 +135,11 @@ public extension YouTubeYtcfg {
             } else if ch == "}" {
                 depth -= 1
                 if depth == 0 {
-                    end = html.index(after: cursor)
-                    break
+                    return html.index(after: cursor)
                 }
             }
             cursor = html.index(after: cursor)
         }
-        guard depth == 0, end > index else { return nil }
-        return String(html[index ..< end])
+        return nil
     }
 }
