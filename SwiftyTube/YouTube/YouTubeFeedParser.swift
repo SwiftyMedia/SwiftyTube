@@ -79,38 +79,37 @@ public enum YouTubeFeedParser: Sendable {
 
     /// Search page across all renderer types.
     public static func searchResults(in json: [String: Any]) -> YouTubeSearchResults {
-        YouTubeSearchResults(
-            videos: videos(in: json),
-            channels: channels(in: json),
-            playlists: playlists(in: json),
+        let videos = videos(in: json)
+        let channels = channels(in: json)
+        let playlists = playlists(in: json)
+        var items = searchItems(in: json)
+        if items.isEmpty {
+            // A layout without item sections: keep everything, channels first.
+            items = channels.map(YouTubeSearchItem.channel)
+                + playlists.map(YouTubeSearchItem.playlist)
+                + videos.map(YouTubeSearchItem.video)
+        }
+        return YouTubeSearchResults(
+            videos: videos,
+            channels: channels,
+            playlists: playlists,
             estimatedResults: InnerTubeDecode.intFromStringOrInt(json["estimatedResults"]),
             continuation: continuation(in: json),
-            correctedQuery: correctedQuery(in: json)
+            correctedQuery: correctedQuery(in: json),
+            items: items,
+            correction: searchCorrection(in: json)
         )
     }
 
     /// The alternate query YouTube suggests when it corrects a search —
     /// `didYouMeanRenderer`'s corrected text, else the "search instead for"
-    /// endpoint of `showingResultsForRenderer`.
+    /// query of `showingResultsForRenderer`.
     static func correctedQuery(in json: [String: Any]) -> String? {
-        var suggestion: String?
-        walk(json) { renderer, key in
-            guard suggestion == nil else { return }
-            switch key {
-            case "didYouMeanRenderer":
-                suggestion = InnerTubeDecode.runsTextTolerant(renderer["correctedQuery"])
-                    ?? InnerTubeDecode.string(
-                        at: ["endpoint", "searchEndpoint", "query"], in: renderer
-                    )
-            case "showingResultsForRenderer":
-                suggestion = InnerTubeDecode.string(
-                    at: ["endpoint", "searchEndpoint", "query"], in: renderer
-                )
-            default:
-                break
-            }
+        guard let correction = searchCorrection(in: json) else { return nil }
+        switch correction.kind {
+        case .didYouMean: return correction.correctedQuery
+        case .showingResultsFor: return correction.originalQuery ?? correction.correctedQuery
         }
-        return suggestion
     }
 
     /// Shorts reel sequence page (`reel/reel_watch_sequence`): ids live under
@@ -256,14 +255,26 @@ let viewCount = InnerTubeDecode.runsTextTolerant(renderer["viewCountText"])
     static func channel(from renderer: [String: Any]) -> YouTubeChannel? {
         let title = InnerTubeDecode.runsTextTolerant(renderer["title"]) ?? ""
         guard !title.isEmpty else { return nil }
+        var subscribers = InnerTubeDecode.runsTextTolerant(renderer["subscriberCountText"])
+        var videoCount = InnerTubeDecode.runsTextTolerant(renderer["videoCountText"])
+            ?? InnerTubeDecode.runsTextTolerant(renderer["videosCountText"])
+        var handleText: String?
+        // Search results shift the fields: the handle sits in
+        // `subscriberCountText` and the subscriber count in `videoCountText`.
+        if let text = subscribers, text.hasPrefix("@") {
+            handleText = String(text.dropFirst())
+            subscribers = videoCount
+            videoCount = nil
+        }
+        let thumbnail = InnerTubeDecode.thumbnailURLTolerant(renderer)
         return YouTubeChannel(
             channelId: renderer["channelId"] as? String ?? channelIdFromNavigation(renderer),
             title: title,
-            handle: handle(from: renderer),
-            thumbnailURL: InnerTubeDecode.thumbnailURLTolerant(renderer),
-            subscriberCountText: InnerTubeDecode.runsTextTolerant(renderer["subscriberCountText"]),
-            videoCountText: InnerTubeDecode.runsTextTolerant(renderer["videoCountText"])
-                ?? InnerTubeDecode.runsTextTolerant(renderer["videosCountText"]),
+            handle: handleText ?? handle(from: renderer),
+            // Channel avatars come as protocol-relative URLs: add the scheme.
+            thumbnailURL: thumbnail.map { $0.hasPrefix("//") ? "https:" + $0 : $0 },
+            subscriberCountText: subscribers,
+            videoCountText: videoCount,
             description: InnerTubeDecode.runsTextTolerant(renderer["descriptionSnippet"])
         )
     }

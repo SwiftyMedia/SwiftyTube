@@ -188,6 +188,11 @@ public struct YouTubeSearchResults: Sendable, Hashable, Codable {
     /// YouTube's spelling/alternate suggestion (`didYouMean` / `showingResultsFor`
     /// renderers), when it corrected the query.
     public var correctedQuery: String?
+    /// The page in the order YouTube lays it out: channels, shelves and
+    /// videos interleaved.
+    public var items: [YouTubeSearchItem]
+    /// Which correction YouTube made, with both queries.
+    public var correction: YouTubeSearchCorrection?
 
     public init(
         videos: [YouTubeVideo] = [],
@@ -195,7 +200,9 @@ public struct YouTubeSearchResults: Sendable, Hashable, Codable {
         playlists: [YouTubePlaylist] = [],
         estimatedResults: Int? = nil,
         continuation: String? = nil,
-        correctedQuery: String? = nil
+        correctedQuery: String? = nil,
+        items: [YouTubeSearchItem] = [],
+        correction: YouTubeSearchCorrection? = nil
     ) {
         self.videos = videos
         self.channels = channels
@@ -203,6 +210,38 @@ public struct YouTubeSearchResults: Sendable, Hashable, Codable {
         self.estimatedResults = estimatedResults
         self.continuation = continuation
         self.correctedQuery = correctedQuery
+        self.items = items
+        self.correction = correction
+    }
+}
+
+/// One entry on a search results page.
+public enum YouTubeSearchItem: Sendable, Hashable, Codable {
+    case video(YouTubeVideo)
+    case channel(YouTubeChannel)
+    case playlist(YouTubePlaylist)
+    /// A titled group: "Latest from …", "People also watched", a Shorts grid.
+    case shelf(YouTubeShelf)
+}
+
+/// A spelling correction on a search page.
+public struct YouTubeSearchCorrection: Sendable, Hashable, Codable {
+    public enum Kind: String, Sendable, Hashable, Codable {
+        /// Results are for the query as typed; YouTube suggests `correctedQuery`.
+        case didYouMean
+        /// Results are already for `correctedQuery`; searching `originalQuery`
+        /// again needs `YouTubeSearchOptions.correctsSpelling == false`.
+        case showingResultsFor
+    }
+
+    public var kind: Kind
+    public var correctedQuery: String
+    public var originalQuery: String?
+
+    public init(kind: Kind, correctedQuery: String, originalQuery: String? = nil) {
+        self.kind = kind
+        self.correctedQuery = correctedQuery
+        self.originalQuery = originalQuery
     }
 }
 

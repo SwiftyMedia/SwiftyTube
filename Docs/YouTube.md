@@ -7,9 +7,9 @@ and helpers live in [Usage](Usage.md).
 let tube = InnerTubeClient(config: .youtube) // WEB client
 ```
 
-## Feeds and search
+## Feeds
 
-Feeds, channel tabs and search filters are just browse ids / `params`:
+Feeds and channel tabs are just browse ids / `params`:
 
 ```swift
 let home = try await tube.browse(browseId: YouTubeFeeds.home)      // or .trending
@@ -17,21 +17,99 @@ let shorts = try await tube.browse(browseId: YouTubeFeeds.shorts)
 let subs = try await tube.browse(browseId: YouTubeFeeds.subscriptions)
 let historyJSON = try await tube.browse(browseId: YouTubeFeeds.history) // signed in only
 let liked = try await tube.browse(browseId: YouTubeFeeds.playlistBrowseId(YouTubeFeeds.likedVideosPlaylistId))
-let more = try await tube.search(query: "swift", params: YouTubeSearchFilter.video.rawValue)
-let page2 = try await tube.search(query: "swift", continuation: token)
 let comments = try await tube.next(continuation: commentsToken)    // also related rows
 
 // Reuse the tab params YouTube hands back rather than hardcoding them:
 let tabs = YouTubeFeeds.channelTabs(in: try await tube.browse(browseId: channelId))
 
 try await tube.dislike(videoId: id)
-let hints = try await SearchSuggestions.suggest(query: "swi")
 ```
 
-Search results take an opaque `params` (from `YouTubeSearchFilter`, upload date,
-duration and sort-order enums) plus a continuation `token` for paging.
-`results.correctedQuery` carries YouTube's spelling suggestion when it
-rewrote the query.
+## Search
+
+Filters and sort combine in one `YouTubeSearchOptions`; its `params` is the
+`/search` protobuf YouTube expects:
+
+```swift
+let options = YouTubeSearchOptions(type: .video, duration: .long, sort: .viewCount)
+let results = YouTubeFeedParser.searchResults(
+    in: try await tube.search(query: "swift", params: options.params)
+)
+
+// The token carries the filters, so later pages need only the query:
+let page2 = YouTubeFeedParser.searchResults(
+    in: try await tube.search(query: "swift", continuation: results.continuation!)
+)
+```
+
+| Option | Values |
+| --- | --- |
+| `type` | `.video`, `.shorts`, `.channel`, `.playlist`, `.movie` |
+| `uploadDate` | `.lastHour`, `.today`, `.thisWeek`, `.thisMonth`, `.thisYear` |
+| `duration` | `.short` (under 4 min), `.medium` (4–20 min), `.long` (over 20 min) |
+| `sort` | `.relevance` (default), `.viewCount` |
+| `correctsSpelling` | `false` searches the query exactly as typed |
+
+- `params` is nil when nothing is set (`options.isDefault`), and a single
+  filter encodes the same as its old one-filter string
+  (`YouTubeSearchFilter.video.rawValue` still works as `params`).
+- YouTube now ignores `sort: .uploadDate` and `.rating` and returns
+  relevance order; its own menu offers only Relevance and Popularity.
+- Duration is numbered short 1, long 2, medium 3 on the wire. Versions
+  before this one had `.medium` and `.long` swapped.
+
+### Results in page order
+
+`results.items` is the page as YouTube lays it out, so channels, shelves and
+videos stay interleaved:
+
+```swift
+for item in results.items {
+    switch item {
+    case .video(let video): break        // video.isShort marks Shorts rows
+    case .channel(let channel): break    // .handle, .subscriberCountText, https avatar
+    case .playlist(let playlist): break
+    case .shelf(let shelf): break        // "Latest from …", a Shorts grid; shelf.title, .videos
+    }
+}
+```
+
+Continuation pages fill `items` too. `results.videos`, `.channels` and
+`.playlists` are still there as flat lists. Search `channelRenderer`s shift
+their fields (the handle sits in `subscriberCountText`, the subscriber count
+in `videoCountText`), and the parser puts them back where they belong.
+
+### Spelling corrections
+
+```swift
+if let correction = results.correction {
+    switch correction.kind {
+    case .showingResultsFor:
+        // Results are already for correction.correctedQuery.
+        // "Search instead for <originalQuery>":
+        var exact = options
+        exact.correctsSpelling = false
+        _ = try await tube.search(query: correction.originalQuery!, params: exact.params)
+    case .didYouMean:
+        // Results are for what was typed; YouTube suggests correction.correctedQuery.
+        _ = try await tube.search(query: correction.correctedQuery, params: options.params)
+    }
+}
+```
+
+`results.correctedQuery` is still there as a single string: the other query
+you could search (the suggestion for `.didYouMean`, the original query for
+`.showingResultsFor`).
+
+### Suggestions
+
+```swift
+let hints = try await SearchSuggestions.suggest(query: "swi") // ["swift", "swiftui", …]
+```
+
+No auth or context needed. This uses youtube.com's own `client=youtube`. The
+suggestion host now answers 400 to `client=firefox`, which earlier versions
+sent.
 
 ## Parsing feeds, watch pages and channels
 
@@ -41,18 +119,112 @@ Responses are raw JSON, so `YouTubeFeedParser`, `YouTubeWatchParser` and
 `videoRenderer`s; the parsers handle both:
 
 ```swift
-let results = YouTubeFeedParser.searchResults(in: try await tube.search(query: "swift"))
-// results.videos / .channels / .playlists / .continuation
-
 let watch = YouTubeWatchParser.watch(in: try await tube.next(videoId: id), videoId: id)
-// watch.video / .related / .chapters / .transcriptParams / .commentsContinuation
+// watch.video / .related / .continuation / .chapters / .isSubscribed
+// watch.details / .liveChat / .chatUnavailableMessage
+// watch.transcriptParams / .commentsContinuation
 
 let page = YouTubeChannelParser.channelPage(in: try await tube.browse(browseId: channelId))
-// page.channel / .bannerURL / .tabs / .videos / .playlists
-
-// Paging: feed the token back into the same call.
-let page2 = YouTubeFeedParser.searchResults(in: try await tube.search(query: "swift", continuation: token))
+// page.channel / .bannerURL / .tabs / .videos / .playlists / .continuation
 ```
+
+`watch.commentsContinuation` is the comments section under the video (its
+page has the comment count and the Top/Newest menu), not the engagement
+panel's second copy. Loading, sorting, replies, voting, posting, editing,
+deleting and reporting are all in [Usage → Comments](Usage.md#comments).
+
+### Description, date and hashtags
+
+`watch.details` is the "more" section, or nil when the response has none of it:
+
+```swift
+if let details = watch.details {
+    details.description          // as displayed; long URLs are shown shortened
+    details.dateText             // "Oct 9, 2014", "Premiered Oct 9, 2014"
+    details.relativeDateText     // "12 years ago"
+    details.subscriberCountText  // "285K subscribers"
+    details.hashtags             // ["#swift", "#ios"], from above the title
+
+    for link in details.descriptionLinks {
+        guard let range = link.range(in: details.description) else { continue }
+        switch link.target {
+        case .url(let url): break                       // YouTube's /redirect?q= removed
+        case .video(let videoId, let startSeconds): break // timestamps: this video + start
+        case .browse(let browseId, let params): break   // channel, playlist or hashtag page
+        }
+    }
+}
+```
+
+Link offsets are UTF-16 code units, as YouTube sends them; `range(in:)`
+converts them and returns nil when they don't fit the text. The description
+comes from `attributedDescription`, then the description panel, then legacy
+`description.runs`. Standalone: `YouTubeWatchParser.details(in:)`,
+`linkTarget(from:)` (any tap command → `YouTubeTextLink.Target`) and
+`unwrapRedirect(_:)`.
+
+### More related videos
+
+`watch.continuation` is the related list's own token (the comments section
+has a different one):
+
+```swift
+let more = try await tube.moreRelatedVideos(continuation: watch.continuation!)
+// more.videos — next batch, in order; more.continuation — nil after the last
+// Raw JSON: YouTubeWatchParser.relatedPage(in: try await tube.next(continuation: token))
+```
+
+Watch-next lockups name the channel without a link, so `channelId` comes from
+the avatar's tap target.
+
+### "Not interested"
+
+Signed-in recommendations (home, related) carry their "Not interested" action:
+
+```swift
+if let feedback = video.notInterested {
+    try await tube.sendFeedback(feedback)              // hide the row
+    try await tube.sendFeedback(feedback, undo: true)  // the "Undo" on "Video removed"
+}
+```
+
+`sendFeedback` returns whether YouTube reports the feedback as processed, and
+throws `InnerTubeError.decodingFailed` when there's no token to send (say, no
+`undoToken`). The menu item is matched by its icon (`HIDE` in lockup sheets,
+`NOT_INTERESTED` in older menus), so it works in any language and "Don't
+recommend channel" isn't picked up by mistake. Signed-out rows have none.
+
+### Channel pages and tabs
+
+```swift
+let page = YouTubeChannelParser.channelPage(in: try await tube.browse(browseId: channelId))
+page.channel?.handle   // "minecraft", without the "@"
+page.bannerURL
+
+if let tab = page.tabs.first(where: { $0.kind == .shorts }) {
+    let json = try await tube.browse(browseId: channelId, params: tab.params)
+    let shorts = YouTubeFeedParser.videos(in: json).filter(\.isShort)
+    let next = YouTubeFeedParser.continuation(in: json) // → tube.browse(continuation:)
+}
+```
+
+- `tab.kind` (`.home`, `.videos`, `.shorts`, `.live`, `.releases`,
+  `.podcasts`, `.playlists`, `.posts`, `.other`) comes from the tab's web path
+  (`tab.url`, like "/@handle/streams"), so it doesn't depend on the
+  account's language the way `tab.title` does.
+- The handle comes from the page's `vanityChannelUrl`, then the header's
+  "@handle" row, then a canonical header link with any tab path dropped.
+  Signed-in headers can lack the link, and attribution links can point at
+  sister channels, so the link is the last resort.
+- Shorts-tab items read their nested `thumbnailViewModel` image, with the reel
+  endpoint's first frame as a fallback. Playlist lockups take their count
+  from the thumbnail badge ("3 videos"), and the "View full playlist" label
+  isn't taken as metadata. `playlistRenderer` thumbnails nested one level
+  down are read too.
+- `YouTubeFeedParser.continuation(in:)` prefers the page's own list over the
+  header's About panel, which carries a continuation of its own.
+
+### Watch history
 
 Watch history has a typed wrapper (main-YouTube host only — pass a
 `.youtube`-config client):
@@ -66,6 +238,8 @@ try await tube.recordWatch(videoId: id)                 // mark watched, no play
 // recordWatch uses the same client for /player + beacon — pass .web/.webRemix;
 // mobile-client stats URLs are accepted but never recorded.
 ```
+
+## Shorts
 
 Shorts come through the same parsers as `YouTubeFeedParser.videos` with `isShort` set.
 
@@ -82,10 +256,6 @@ let more = try await tube.shorts(continuation: page.continuation!)
 A fresh sequence only holds one Short, so `shorts()` automatically fetches
 and merges the real feed's first continuation when the first page is tiny.
 Only entries carrying `unserializedPrefetchData` produce `videos` rows.
-
-`watch.commentsContinuation` seeds the comments API — loading, sorting,
-replies, voting, posting, editing, deleting and reporting are all documented
-in [Usage → Comments](Usage.md#comments).
 
 ## Transcripts
 
@@ -124,5 +294,129 @@ case .muxed(let url):
     play(url)
 case .split(let video, let audio, _):
     playEDL(video, audio) // or StreamFallback.combineVideoAndAudio(videoURL:audioURL:duration:)
+case .hls(let url):
+    play(url)
 }
+```
+
+## Live streams
+
+Use `resolveVideoStream` when the video might be live. It says whether it is,
+and always resolves a live stream to its HLS multivariant playlist, since
+their direct format URLs are single segments no player can follow:
+
+```swift
+do {
+    let resolved = try await StreamFallback.resolveVideoStream(request, using: tube, providers: providers)
+    // resolved.stream — .hls(url) while live, else .muxed / .split / .hls
+    // resolved.isLive
+    // resolved.hlsVariantBandwidth — live only: the variant matching
+    //   request.options.videoQuality, for players that pick by bitrate
+    //   (mpv's hls-bitrate); nil for .auto
+    // resolved.clientName — the client that worked
+} catch let upcoming as UpcomingLiveStreamError {
+    // Scheduled stream or premiere that hasn't started.
+    upcoming.reason              // "This live event will begin in 3 hours."
+    upcoming.scheduledStartTime  // Date?
+}
+```
+
+`resolveVideo` is the same call returning just `resolved.stream`. An upcoming
+stream stops the chain at the first client, since every client reports it the
+same way. Fetching the manifest also checks that the client's URL works before
+it's returned.
+
+The variants are only for choosing a bitrate. They reference separate audio
+renditions, so players should load the multivariant playlist itself:
+
+```swift
+let playlist = try await HLSMultivariantPlaylist.fetch(url: hlsURL) // throws on non-2xx
+let variants = HLSMultivariantPlaylist.variants(in: playlist)       // bandwidth, width, height, uri
+let pick = HLSMultivariantPlaylist.variant(for: .p720, in: variants)
+// best at or below 720p; the smallest when none fit; the highest bandwidth for .auto
+```
+
+`PlayerResponse` exposes the live state: `videoDetails.isLive` (broadcasting
+now), `.isLiveContent` (a live stream or premiere, past or present),
+`.isUpcoming`, `streamingData.hlsManifestUrl`, and
+`playabilityStatus.scheduledStartTime`.
+
+On the watch page, `watch.video?.isLive` is set while broadcasting, and
+`viewCountText` reads "1,234 watching now".
+
+## Live chat
+
+`watch.liveChat` says where the chat starts: live chat while broadcasting,
+chat replay for finished streams and premieres. When a stream has no chat,
+`watch.chatUnavailableMessage` says why ("Chat is disabled for this live
+stream."). From raw `/next` JSON: `LiveChatParser.source(inNext:)` and
+`unavailableMessage(inNext:)`.
+
+### While live
+
+Poll with the page's `continuation` until it comes back nil (the chat ended),
+waiting `pollInterval` between polls:
+
+```swift
+guard let source = watch.liveChat, !source.isReplay else { return }
+var token: String? = source.continuation
+while let current = token {
+    let page = try await tube.liveChat(continuation: current)
+    for action in page.actions { apply(action) }
+    token = page.continuation
+    try await Task.sleep(for: .seconds(page.pollInterval ?? 5))
+}
+```
+
+Apply `page.actions` in order:
+
+| Action | Meaning |
+| --- | --- |
+| `.add(message)` | A new message |
+| `.replace(id:with:)` | An updated message |
+| `.remove(id:)` | Drop it |
+| `.markDeleted(id:text:)` | A moderator removed it; YouTube keeps a stub |
+| `.markAuthorDeleted(channelId:text:)` | A moderator removed everything one author wrote |
+
+A `LiveChatMessage` has `authorName`, `authorChannelId`, `authorPhotoURL`,
+`timestamp`, `badges` (`.owner`, `.moderator`, `.verified`, `.member`, with
+`tooltip` and member badge `imageURL`; shortcuts `isOwner`, `isModerator`,
+`isMember`) and `runs`: `.text`, `.link(text:url:)`, and `.emoji(id:shortcut:imageURL:)`
+for a channel's custom emoji (Unicode emoji arrive as `.text`). `plainText`
+joins them, with custom emoji as their shortcut. `kind` is `.text`,
+`.superChat(amount:headerColor:bodyColor:)`,
+`.superSticker(amount:stickerURL:backgroundColor:)` (colors ARGB, as YouTube
+sends them), `.membership(header:)`, `.membershipGift(header:)`, or `.system`
+(YouTube's own notices).
+
+`page.viewOptions` is the Top chat / Live chat switch: poll with an option's
+`continuation` to change views.
+
+### Posting
+
+`page.input` is present when the viewer can post. When it's nil,
+`page.restrictionMessage` says why (signed out, subscribers-only mode, …) and
+`page.requiresSignIn` tells whether signing in fixes it.
+
+```swift
+if let input = page.input {
+    let echoed = try await tube.sendLiveChatMessage("hi!", params: input.sendParams)
+    // input.placeholder — the field's hint; echoed — the message as YouTube echoed it
+}
+```
+
+### Replay
+
+A finished stream's chat comes in batches around a playback position. Show
+each item when playback reaches its `offset`:
+
+```swift
+guard let source = watch.liveChat, source.isReplay else { return }
+let batch = try await tube.liveChatReplay(continuation: source.continuation, playerOffset: 0)
+// batch.items — [LiveChatReplayItem]: .offset (seconds into the video) + .action, in order
+// batch.continuation — the batch after this one; nil at the end
+// batch.viewOptions — "Top chat replay" / "Live chat replay"
+
+// After a seek, reload around the new position:
+let around = try await tube.liveChatReplay(continuation: batch.seekContinuation!, playerOffset: 754)
 ```

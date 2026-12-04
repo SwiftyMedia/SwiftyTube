@@ -398,6 +398,9 @@ let result = try await StreamResolver.resolve(
 let ok = await StreamResolver.validateStream(url: result.streamUrl)
 ```
 
+For video (muxed, split or HLS), live streams and streams that haven't
+started yet, see [YouTube → Live streams](YouTube.md#live-streams).
+
 Report watch progress with the player's `sts`/`lact` tracking URL when the
 surface needs it: `try await tube.registerPlayback(trackingUrl: url, playlistId: pl)`.
 

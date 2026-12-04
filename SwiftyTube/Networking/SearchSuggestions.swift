@@ -22,7 +22,8 @@ public enum SearchSuggestions: Sendable {
             throw InnerTubeError.invalidResponse
         }
         components.queryItems = [
-            URLQueryItem(name: "client", value: "firefox"),
+            // youtube.com's own client; this host now answers 400 to "firefox".
+            URLQueryItem(name: "client", value: "youtube"),
             URLQueryItem(name: "ds", value: "yt"),
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "hl", value: hl),
@@ -39,7 +40,8 @@ public enum SearchSuggestions: Sendable {
         return parse(data: data)
     }
 
-    /// Plain JSON array, or a `window.google.ac.h(...)` JSONP wrapper.
+    /// Plain JSON array, or a `window.google.ac.h(...)` JSONP wrapper. Entries
+    /// are `["query", 0, …]` arrays, or bare strings from simpler clients.
     static func parse(data: Data) -> [String] {
         var payload = data
         if let text = String(data: data, encoding: .utf8),
@@ -54,7 +56,7 @@ public enum SearchSuggestions: Sendable {
               root.count > 1,
               let entries = root[1] as? [Any] else { return [] }
         return entries.compactMap { entry in
-            (entry as? [Any])?.first as? String
+            entry as? String ?? (entry as? [Any])?.first as? String
         }
     }
 }

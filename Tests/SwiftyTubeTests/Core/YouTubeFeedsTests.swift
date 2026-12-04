@@ -75,6 +75,9 @@ struct YouTubeFeedsTests {
         #expect(YouTubeSearchFilter.playlist.rawValue == "EgIQAw==")
         #expect(YouTubeSearchSortOrder.uploadDate.rawValue == "CAI=")
         #expect(YouTubeSearchUploadDate.today.rawValue == "EgIIAg==")
-        #expect(YouTubeSearchDuration.long.rawValue == "EgIYAw==")
+        // Checked against live results: 2 is over 20 minutes, 3 is 4–20.
+        #expect(YouTubeSearchDuration.long.rawValue == "EgIYAg==")
+        #expect(YouTubeSearchDuration.medium.rawValue == "EgIYAw==")
+        #expect(YouTubeSearchFilter.shorts.rawValue == "EgIQCQ==")
     }
 }
