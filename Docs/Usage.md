@@ -4,7 +4,7 @@ Every snippet assumes `import SwiftyTube`. This is the shared transport and
 infrastructure reference. Surface-specific guides:
 
 - **[YouTube Music](Music.md)** - music home, library, playlists, library sync.
-- **[YouTube](YouTube.md)** - feeds, search filters, watch/channel parsing, captions, video playback.
+- **[YouTube](YouTube.md)** - feeds (and signed-out topic pages), search filters, watch/channel parsing (like counts), captions, video playback.
 
 ## Client
 

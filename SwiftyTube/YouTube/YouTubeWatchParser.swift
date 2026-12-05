@@ -137,6 +137,8 @@ public enum YouTubeWatchParser: Sendable {
                 isLive = isLive || (counter?["isLive"] as? Bool ?? false)
             case "videoSecondaryInfoRenderer":
                 owner = owner ?? InnerTubeDecode.dict(at: ["owner", "videoOwnerRenderer"], in: renderer)
+            case "segmentedLikeDislikeButtonViewModel":
+                likeCount = likeCount ?? likeCountText(inSegmentedViewModel: renderer)
             case "segmentedLikeDislikeButtonRenderer":
                 likeCount = likeCount ?? likeCountText(inSegmented: renderer)
             default:
@@ -160,6 +162,29 @@ public enum YouTubeWatchParser: Sendable {
             isLive: isLive,
             isShort: false
         )
+    }
+
+    /// Like count ("19M") from a `segmentedLikeDislikeButtonViewModel`, the
+    /// shape the watch page sends now: the like button's title. The button
+    /// has a title for each state; when the signed-in viewer has liked the
+    /// video, the liked one is what YouTube shows. A title without a digit
+    /// ("Like") means the creator hides the count.
+    private static func likeCountText(inSegmentedViewModel segmented: [String: Any]) -> String? {
+        let like = InnerTubeDecode.dict(at: ["likeButtonViewModel", "likeButtonViewModel"], in: segmented)
+        guard let like,
+              let toggle = InnerTubeDecode.dict(at: ["toggleButtonViewModel", "toggleButtonViewModel"], in: like)
+        else { return nil }
+        let isLiked = InnerTubeDecode.string(at: ["likeStatusEntity", "likeStatus"], in: like) == "LIKE"
+        let states = isLiked
+            ? ["toggledButtonViewModel", "defaultButtonViewModel"]
+            : ["defaultButtonViewModel", "toggledButtonViewModel"]
+        for state in states {
+            if let title = InnerTubeDecode.string(at: [state, "buttonViewModel", "title"], in: toggle),
+               title.contains(where: \.isNumber) {
+                return title
+            }
+        }
+        return nil
     }
 
     /// Like count ("1.2K") from a `segmentedLikeDislikeButtonRenderer`. The

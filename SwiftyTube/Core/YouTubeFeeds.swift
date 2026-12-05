@@ -12,9 +12,13 @@ import Foundation
 public enum YouTubeFeeds: Sendable {
     // MARK: - Top-level feeds (`browseId`)
 
-    /// Home recommendations.
+    /// Home recommendations. A guest with no watch history gets no videos
+    /// here, only a `feedNudgeRenderer` ("Try searching to get started"),
+    /// whichever client asks; the `Topic` pages still answer signed out.
     public static let home = "FEwhat_to_watch"
-    /// Trending / Explore.
+    /// Trending. YouTube retired the Trending page in 2025 and now answers
+    /// this id with "invalid argument"; the `Topic` pages are the nearest
+    /// thing.
     public static let trending = "FEtrending"
     /// Subscription uploads (signed in).
     public static let subscriptions = "FEsubscriptions"
@@ -24,6 +28,22 @@ public enum YouTubeFeeds: Sendable {
     public static let musicHistory = "FEmusic_history"
     /// Shorts feed.
     public static let shorts = "FEshorts"
+
+    // MARK: - Topic pages
+
+    /// YouTube's own topic channels. Browse one like any channel id: its
+    /// home tab is shelves of what's popular in that topic, and it answers
+    /// signed out. `YouTubeFeedParser.videos(in:)` reads all of these.
+    public enum Topic: Sendable {
+        /// Hits, new and trending songs, live performances.
+        public static let music = "UC-9-kyTW8ZkZNDHQJ6FgpwQ"
+        /// Trending, live games, highlights.
+        public static let sports = "UCEgdi0XIXXZ-qJOFPf4JSKw"
+        /// Streams live now, recent and upcoming.
+        public static let live = "UC4R8DWoMoI7CAwX8_LjQHig"
+        /// Top stories and live news.
+        public static let news = "UCYfdidRxbB8Qhf0Nx7ioOYw"
+    }
 
     // MARK: - Library playlists
 

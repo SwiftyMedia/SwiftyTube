@@ -12,7 +12,7 @@ let tube = InnerTubeClient(config: .youtube) // WEB client
 Feeds and channel tabs are just browse ids / `params`:
 
 ```swift
-let home = try await tube.browse(browseId: YouTubeFeeds.home)      // or .trending
+let home = try await tube.browse(browseId: YouTubeFeeds.home)
 let shorts = try await tube.browse(browseId: YouTubeFeeds.shorts)
 let subs = try await tube.browse(browseId: YouTubeFeeds.subscriptions)
 let historyJSON = try await tube.browse(browseId: YouTubeFeeds.history) // signed in only
@@ -24,6 +24,26 @@ let tabs = YouTubeFeeds.channelTabs(in: try await tube.browse(browseId: channelI
 
 try await tube.dislike(videoId: id)
 ```
+
+### Signed out
+
+YouTube sends a guest with no watch history no home feed. `YouTubeFeeds.home`
+answers with a single `feedNudgeRenderer` ("Try searching to get started")
+and no videos. This happens on every client: web, mobile web, TV, iOS and
+Android. Trending (`YouTubeFeeds.trending`) is gone too: YouTube retired it
+in 2025, and the id now fails with "invalid argument".
+
+YouTube's topic channels still answer signed out. Their home tabs are
+shelves of what's popular:
+
+```swift
+let json = try await tube.browse(browseId: YouTubeFeeds.Topic.music) // .sports, .live, .news
+let popular = YouTubeFeedParser.videos(in: json)
+```
+
+A guest feed can combine these with the related videos of what the person
+has watched (`YouTubeWatchParser.watch(in: try await tube.next(videoId:),
+videoId:).related`), since search and playback work fine without signing in.
 
 ## Search
 
@@ -127,6 +147,21 @@ let watch = YouTubeWatchParser.watch(in: try await tube.next(videoId: id), video
 let page = YouTubeChannelParser.channelPage(in: try await tube.browse(browseId: channelId))
 // page.channel / .bannerURL / .tabs / .videos / .playlists / .continuation
 ```
+
+### Like count
+
+`watch.video.likeCountText` is the count as YouTube shows it on the like
+button ("19M", "1.2K", "42"). It's nil when the uploader hid it, and then the
+button only says "Like".
+
+Current watch pages send the button as a `segmentedLikeDislikeButtonViewModel`.
+The count is the title of its like toggle. When you've already liked the
+video, YouTube puts your like into the toggled state's title, so that one is
+read first. Older pages send a `segmentedLikeDislikeButtonRenderer`, and the
+parser reads that too. Its count is in the `likeCount` runs text or in the
+button's accessibility label.
+
+YouTube doesn't send dislike counts.
 
 `watch.commentsContinuation` is the comments section under the video (its
 page has the comment count and the Top/Newest menu), not the engagement

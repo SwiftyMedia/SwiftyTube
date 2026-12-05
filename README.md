@@ -31,7 +31,10 @@ let result = try await StreamFallback.resolveFirstValid(
 player.play(url: result.streamUrl)
 ```
 
-Guest (signed-out) use works for public content - skip sign-in.
+Guest (signed-out) use works for public content - skip sign-in. YouTube
+sends guests no home feed and Trending is retired, so build a guest home from
+the topic pages (`YouTubeFeeds.Topic`) and related videos - see
+[Docs/YouTube.md "Signed out"](Docs/YouTube.md#signed-out).
 
 Sessions captured from a webview have hard requirements (desktop Safari UA,
 poll-not-snap cookie harvest, accounts.google.com round trip for stale
@@ -39,7 +42,7 @@ tokens) — see [Docs/Usage.md "Webview sign-in"](Docs/Usage.md#webview-sign-in)
 
 ## What it covers
 
-Transport (`browse`/`search`/`next`/`player`), likes, playlists, subscriptions, channel notification preferences, comments (load, sort, replies, vote, post, edit, delete, report), podcasts and albums, stream resolution (format scoring, 9-client fallback, validation, caches), cipher (player.js, deobfuscation, n-transform, self-healing configs), PoToken minting, session import, Keychain helper, library sync. YouTube support (feeds, Shorts, search with combined filters, results in page order and spelling corrections, suggestions, watch-page details with description links, related-video paging, "Not interested", channel tabs, live streams over HLS, HLS for any video (for AVPlayer), live chat and chat replay, watch-time reporting, `YouTubeFeedParser`/`YouTubeWatchParser`/`YouTubeChannelParser`/`LiveChatParser`/`YouTubeTranscript`). Details with examples: [Docs/Usage](Docs/Usage.md), [Music](Docs/Music.md), [YouTube](Docs/YouTube.md).
+Transport (`browse`/`search`/`next`/`player`), likes, playlists, subscriptions, channel notification preferences, comments (load, sort, replies, vote, post, edit, delete, report), podcasts and albums, stream resolution (format scoring, 9-client fallback, validation, caches), cipher (player.js, deobfuscation, n-transform, self-healing configs), PoToken minting, session import, Keychain helper, library sync. YouTube support (feeds, topic pages for signed-out browsing, Shorts, search with combined filters, results in page order and spelling corrections, suggestions, watch-page details with description links and like counts, related-video paging, "Not interested", channel tabs, live streams over HLS, HLS for any video (for AVPlayer), live chat and chat replay, watch-time reporting, `YouTubeFeedParser`/`YouTubeWatchParser`/`YouTubeChannelParser`/`LiveChatParser`/`YouTubeTranscript`). Details with examples: [Docs/Usage](Docs/Usage.md), [Music](Docs/Music.md), [YouTube](Docs/YouTube.md).
 
 Authenticated live tests live in `Tests/SwiftyTubeTests/Live/` — they run only when `.live-tests/live-config.json` (gitignored) contains a cookie string or `YOUTUBE_LIVE_COOKIE` is set. For a non-default account in a multi-login profile, use the JSON form `{"cookie": "…", "authUser": 1}` — mutations 401 without the right `X-Goog-AuthUser` index.
 
