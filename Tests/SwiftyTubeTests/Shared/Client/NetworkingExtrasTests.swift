@@ -5,6 +5,7 @@
 //  Created by 686udjie on 03/10/2026.
 //
 
+import os
 import Testing
 
 @testable import SwiftyTube
@@ -47,13 +48,13 @@ struct NetworkingExtrasTests {
             maxDelay: .milliseconds(5),
             jitter: .milliseconds(0)
         )
-        var calls = 0
+        let calls = OSAllocatedUnfairLock(initialState: 0)
         let result = try await policy.run(
-            { calls += 1; return try Self.flaky(calls: calls) },
+            { try Self.flaky(calls: calls.withLock { $0 += 1; return $0 }) },
             isRetryable: { _ in true }
         )
         #expect(result == "ok")
-        #expect(calls == 3)
+        #expect(calls.withLock { $0 } == 3)
     }
 
     @Test("RetryPolicy gives up on non-retryable errors")
@@ -65,15 +66,15 @@ struct NetworkingExtrasTests {
             maxDelay: .milliseconds(5),
             jitter: .milliseconds(0)
         )
-        var calls = 0
+        let calls = OSAllocatedUnfairLock(initialState: 0)
         do {
             _ = try await policy.run(
-                { calls += 1; throw InnerTubeError.decodingFailed as Error },
+                { calls.withLock { $0 += 1 }; throw InnerTubeError.decodingFailed as Error },
                 isRetryable: { _ in false }
             )
             Issue.record("expected throw")
         } catch {
-            #expect(calls == 1)
+            #expect(calls.withLock { $0 } == 1)
         }
     }
 

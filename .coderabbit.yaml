@@ -8,30 +8,30 @@ reviews:
     drafts: false
 
   path_instructions:
-    - path: "SwiftyTube/Auth/**"
+    - path: "SwiftyTube/Shared/Auth/**"
       instructions: |
         Authentication and secure storage. Keep cookies and tokens out of logs.
         Preserve actor isolation and Sendable correctness. Fail closed when
         credentials or session data are missing.
-    - path: "SwiftyTube/Networking/**"
+    - path: "SwiftyTube/**/Client/**"
       instructions: |
         InnerTube transport and request construction. Preserve retry behavior,
         auth header handling, request diagnostics, and typed error semantics.
         Avoid logging cookies, tokens, or other credentials.
-    - path: "SwiftyTube/Streaming/**"
+    - path: "SwiftyTube/Shared/Streaming/**"
       instructions: |
         Streaming and format selection. Prefer safe fallbacks, validate URLs
         before use, and keep cache expiry and playback error handling intact.
-    - path: "SwiftyTube/Sync/**"
+    - path: "SwiftyTube/Music/Sync/**"
       instructions: |
         Library synchronization and mutations. Preserve optimistic rollback,
         stored identifiers, pagination, and actor isolation. Avoid losing
         local state when a remote request fails.
-    - path: "SwiftyTube/YouTube/**"
+    - path: "SwiftyTube/**/{Models,Parsers,Parsing}/**"
       instructions: |
-        YouTube response models and parsers. Treat server payloads as
-        untrusted and tolerate missing or malformed fields without trapping.
-        Preserve continuation tokens and parser fallback behavior.
+        YouTube and YouTube Music response models and parsers. Treat server
+        payloads as untrusted and tolerate missing or malformed fields without
+        trapping. Preserve continuation tokens and parser fallback behavior.
     - path: "Tests/**"
       instructions: |
         Prefer deterministic fixtures for unit tests. Keep live/network smoke

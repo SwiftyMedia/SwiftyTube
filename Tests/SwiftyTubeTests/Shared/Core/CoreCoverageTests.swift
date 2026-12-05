@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os
 import Testing
 
 @testable import SwiftyTube
@@ -68,14 +69,14 @@ struct CoreCoverageTests {
 
     @Test("Log handler receives every level")
     func logHandler() {
-        var received: [(String, SwiftyTubeLog.Level)] = []
-        SwiftyTubeLog.handler = { received.append(($0, $1)) }
+        let received = OSAllocatedUnfairLock(initialState: [(String, SwiftyTubeLog.Level)]())
+        SwiftyTubeLog.handler = { message, level in received.withLock { $0.append((message, level)) } }
         SwiftyTubeLog.debug("d")
         SwiftyTubeLog.info("i")
         SwiftyTubeLog.notice("n")
         SwiftyTubeLog.error("e")
         SwiftyTubeLog.handler = nil
-        #expect(received.map { $0.1 } == [.debug, .info, .notice, .error])
+        #expect(received.withLock { $0.map { $0.1 } } == [.debug, .info, .notice, .error])
     }
 
     @Test("Error descriptions are non-empty")
@@ -91,7 +92,7 @@ struct CoreCoverageTests {
         for error in innerTube {
             #expect((error.errorDescription ?? "").isEmpty == false)
         }
-        #expect(RetryError.exhausted is Error)
+        #expect((RetryError.exhausted as Error).localizedDescription.isEmpty == false)
         let stream: [StreamError] = [
             .unplayable(reason: "r"),
             .noStreams,

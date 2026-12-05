@@ -176,8 +176,8 @@ into `(name, browseId)` pairs.
 
 ## Library sync
 
-The `Sync` module owns library orchestration; your database stays yours.
-Conform a store to `LibrarySyncStore` (batch section merges plus song /
+The sync code (`SwiftyTube/Music/Sync/`) owns library orchestration; your
+database stays yours. Conform a store to `LibrarySyncStore` (batch section merges plus song /
 playlist / artist / album / podcast primitives), then drive the actors:
 
 ```swift

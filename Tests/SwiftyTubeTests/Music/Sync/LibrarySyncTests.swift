@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os
 import Testing
 
 @testable import SwiftyTube
@@ -463,13 +464,13 @@ struct LibrarySyncGatingTests {
     func disabledSections() async {
         let store = MockSyncStore()
         let service = LibrarySyncService(client: InnerTubeClient(config: .music), store: store)
-        var refreshed = false
+        let refreshed = OSAllocatedUnfairLock(initialState: false)
         let result = await service.syncAll(
             options: LibrarySyncOptions(syncArtists: false, syncPlaylists: false, syncAlbums: false, syncPodcasts: false, syncSongs: false),
-            onLikesRefresh: { refreshed = true }
+            onLikesRefresh: { refreshed.withLock { $0 = true } }
         )
         #expect(result.completedSections == 0)
-        #expect(refreshed == true)
+        #expect(refreshed.withLock { $0 } == true)
         #expect(await store.appliedSections.isEmpty)
     }
 }

@@ -1,0 +1,151 @@
+name: Release
+
+# Actions → Release → Run workflow asks for the new version, then:
+# checks it, sets it everywhere the version is written, runs the tests,
+# commits "chore: release vX.Y.Z", tags vX.Y.Z and publishes a GitHub
+# release listing the commits since the last tag.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New version, like 0.1.2 (newer than the current one, no leading v)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+# One release at a time.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # every tag, for the version check and the notes
+
+      - name: Check the version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -u
+          if [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]; then
+            echo "::error::Release from $DEFAULT_BRANCH, not $GITHUB_REF_NAME."
+            exit 1
+          fi
+
+          version="${INPUT_VERSION//[[:space:]]/}"
+          version="${version#v}"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::\"$INPUT_VERSION\" isn't a version like 0.1.2."
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+            echo "::error::v$version is already tagged."
+            exit 1
+          fi
+
+          current="$(sed -n 's/.*static let current = "\(.*\)".*/\1/p' SwiftyTube/Shared/Core/SwiftyTubeVersion.swift)"
+          IFS=. read -r cur_major cur_minor cur_patch <<< "$current"
+          IFS=. read -r major minor patch <<< "$version"
+          if ! (( major > cur_major ||
+                  (major == cur_major && (minor > cur_minor ||
+                  (minor == cur_minor && patch > cur_patch))) )); then
+            echo "::error::$version isn't newer than the current version, $current."
+            exit 1
+          fi
+
+          previous="$(git describe --tags --abbrev=0 2> /dev/null || true)"
+          echo "Releasing $current → $version (last tag: ${previous:-none})"
+          {
+            echo "version=$version"
+            echo "previous=$previous"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set the version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -u
+          perl -pi -e 's/(static let current = ")[^"]*"/${1}$ENV{VERSION}"/' \
+            SwiftyTube/Shared/Core/SwiftyTubeVersion.swift
+          perl -pi -e 's/(SwiftyTube\.git", from: ")[^"]*"/${1}$ENV{VERSION}"/' \
+            README.md
+          perl -pi -e 's/(SwiftyTubeVersion\.current == ")[^"]*"/${1}$ENV{VERSION}"/' \
+            Tests/SwiftyTubeTests/Shared/Core/ClientConfigTests.swift
+          for file in SwiftyTube/Shared/Core/SwiftyTubeVersion.swift README.md \
+                      Tests/SwiftyTubeTests/Shared/Core/ClientConfigTests.swift; do
+            if git diff --quiet -- "$file"; then
+              echo "::error::Couldn't find the version to change in $file."
+              exit 1
+            fi
+          done
+          git diff
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app
+
+      - name: Build
+        run: swift build
+
+      - name: Test
+        # Same skips as ci.yml: the live tests need an account and wifi.
+        run: >-
+          swift test
+          --skip "InnerTubeLiveTests"
+          --skip "YouTubeParserLiveTests"
+          --skip "YouTubeAccountLiveTests"
+          --skip "StreamingTests/(liveDuration|liveResolveHandler)"
+
+      - name: Write the release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -u
+          {
+            echo "## Changes"
+            echo
+            if [ -n "$PREVIOUS" ]; then
+              git log --no-merges --pretty='- %s (%h)' "$PREVIOUS..HEAD"
+              echo
+              echo "**Full changelog**: $REPO_URL/compare/$PREVIOUS...v$VERSION"
+            else
+              git log --no-merges --pretty='- %s (%h)'
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Commit, tag and push
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -u
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: release v$VERSION"
+          git tag -a "v$VERSION" -m "v$VERSION"
+          # Both or neither: a branch push that's rejected leaves no stray tag.
+          git push --atomic origin "HEAD:refs/heads/$GITHUB_REF_NAME" "refs/tags/v$VERSION"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" \
+            --title "v$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --verify-tag

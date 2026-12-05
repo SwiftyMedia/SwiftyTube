@@ -11,7 +11,7 @@ let package = Package(
         .target(
             name: "SwiftyTube",
             path: "SwiftyTube",
-            resources: [.copy("po_token.html"), .copy("player_configs.json")]
+            resources: [.copy("Resources/po_token.html"), .copy("Resources/player_configs.json")]
         ),
         .testTarget(name: "SwiftyTubeTests", dependencies: ["SwiftyTube"])
     ]

@@ -8,7 +8,7 @@
 import Foundation
 
 /// Main-YouTube browse ids and channel-tab helpers. Used with the `.youtube`
-/// service host; YouTube Music browse ids live with the `Sync` module.
+/// service host; YouTube Music browse ids live under `Music/`.
 public enum YouTubeFeeds: Sendable {
     // MARK: - Top-level feeds (`browseId`)
 

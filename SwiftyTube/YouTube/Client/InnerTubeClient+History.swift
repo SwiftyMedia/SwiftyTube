@@ -1,0 +1,37 @@
+//
+//  InnerTubeClient+History.swift
+//  SwiftyTube
+//
+//  Created by 686udjie on 30/11/2026.
+//
+
+import Foundation
+
+public extension InnerTubeClient {
+    /// Watch history (`FEhistory`). Signed-in only and a main-YouTube
+    /// surface — pass a client backed by `.youtube` config. Paginate by
+    /// feeding `continuation` back in.
+    func history(
+        continuation: String? = nil,
+        client: YouTubeClient? = nil
+    ) async throws -> YouTubeHistoryPage {
+        let json = try await browse(
+            browseId: YouTubeFeeds.history,
+            continuation: continuation,
+            client: client
+        )
+        return YouTubeHistoryParser.page(in: json)
+    }
+
+    /// Removes one history row via its "Remove from watch history" feedback
+    /// token. Throws `decodingFailed` when the row carried no token.
+    func removeFromHistory(
+        _ item: YouTubeHistoryItem,
+        client: YouTubeClient? = nil
+    ) async throws {
+        guard let token = item.removeToken, !token.isEmpty else {
+            throw InnerTubeError.decodingFailed
+        }
+        _ = try await feedback(tokens: [token], client: client)
+    }
+}

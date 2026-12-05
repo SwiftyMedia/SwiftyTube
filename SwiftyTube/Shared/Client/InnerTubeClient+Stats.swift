@@ -70,6 +70,26 @@ public extension InnerTubeClient {
         try await post(endpoint: "att/get", body: ["context": contextDict(client: client, locale: locale)], client: client)
     }
 
+    /// Records a watch in YouTube history without playing: pulls
+    /// `videostatsPlaybackUrl` out of `/player` and fires the playback
+    /// beacon — the same signal the web player sends on play.
+    /// Pass a web client (`.web`/`.webRemix`): stats URLs minted by
+    /// mobile clients are accepted but never recorded.
+    func recordWatch(
+        videoId: String,
+        playlistId: String? = nil,
+        client: YouTubeClient? = nil
+    ) async throws {
+        let response = try await playerResponse(
+            videoId: videoId, playlistId: playlistId, client: client,
+            as: PlayerResponse.self
+        )
+        guard let tracking = response.playbackTracking?.videostatsPlaybackUrl?.baseUrl else {
+            throw InnerTubeError.decodingFailed
+        }
+        try await registerPlayback(trackingUrl: tracking, playlistId: playlistId, client: client)
+    }
+
     /// Fires the `api/stats/watchtime` beacon — the signal YouTube Music's
     /// web client sends for real play-time tracking. Note: verified live
     /// that this beacon alone does **not** create a `FEmusic_history` row —

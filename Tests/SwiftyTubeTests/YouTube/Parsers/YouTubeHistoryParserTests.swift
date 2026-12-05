@@ -39,7 +39,6 @@ struct YouTubeHistoryParserTests {
         let command = ["showSheetCommand": strategy]
         let tap = ["onTap": ["innertubeCommand": command]]
         let button = ["buttonViewModel": tap]
-        let menu = ["menuButton": button]
         return [
             "contentId": videoId,
             "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
