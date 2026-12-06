@@ -27,7 +27,7 @@ public enum FormatSelector: Sendable {
     /// Prefers H.264 (avc/mp4) for compatibility, falling back to the full pool.
     public static func h264PreferredPool(_ formats: [Format], kind: String) -> [Format] {
         let h264 = formats.filter {
-            $0.codec.lowercased().contains("avc") || $0.mimeType?.lowercased().contains("mp4") == true
+            isH264($0) || $0.mimeType?.lowercased().contains("mp4") == true
         }
         if h264.isEmpty {
             SwiftyTubeLog.debug("No H.264 \(kind) format; falling back to any \(kind) format")
@@ -206,20 +206,51 @@ public enum FormatSelector: Sendable {
         preference: VideoQuality,
         score: (Format) -> Int
     ) -> Format? {
+        selectByHeight(formats, preference: preference) { score($0) < score($1) }
+    }
+
+    /// `selectByHeight` with an ordering instead of a score. In the fallback
+    /// the ordering breaks ties among the smallest streams.
+    static func selectByHeight(
+        _ formats: [Format],
+        preference: VideoQuality,
+        by areInIncreasingOrder: (Format, Format) -> Bool
+    ) -> Format? {
         guard let target = preference.height else {
-            return formats.max { score($0) < score($1) }
+            return formats.max(by: areInIncreasingOrder)
         }
         let atOrBelow = formats.filter { ($0.height ?? 0) <= target }
         if atOrBelow.isEmpty {
-            return formats.min { ($0.height ?? Int.max) < ($1.height ?? Int.max) }
+            let smallest = formats.compactMap(\.height).min()
+            return formats.filter { $0.height == smallest }.max(by: areInIncreasingOrder)
         }
-        return atOrBelow.max { score($0) < score($1) }
+        return atOrBelow.max(by: areInIncreasingOrder)
     }
 
-    /// Best DASH video-only format: highest resolution, H.264 preferred for
-    /// compatibility (software VP9 stalls low-end devices and the simulator
-    /// cannot decode it at all).
-    public static func bestVideoOnlyFormat(from formats: [Format]) -> Format? {
+    /// Video-only ranking under a height cap: taller first, then H.264
+    /// (avc1), then higher bitrate.
+    static func videoOnlyCappedOrder(_ a: Format, _ b: Format) -> Bool {
+        let aHeight = a.height ?? 0
+        let bHeight = b.height ?? 0
+        if aHeight != bHeight { return aHeight < bHeight }
+        let aH264 = isH264(a)
+        let bH264 = isH264(b)
+        if aH264 != bH264 { return !aH264 }
+        return (a.bitrate ?? 0) < (b.bitrate ?? 0)
+    }
+
+    /// avc1/avc3 codec string.
+    static func isH264(_ format: Format) -> Bool {
+        format.codec.lowercased().contains("avc")
+    }
+
+    /// Best DASH video-only format, H.264 preferred for compatibility
+    /// (software VP9 stalls low-end devices and the simulator cannot decode
+    /// it at all). `.auto` takes the highest resolution. Any other
+    /// `preference` caps the height: the tallest stream at or below it, or
+    /// the smallest stream when every one is taller. At equal height, avc1
+    /// wins (hardware decode everywhere), then the higher bitrate.
+    public static func bestVideoOnlyFormat(from formats: [Format], preference: VideoQuality = .auto) -> Format? {
         guard !formats.isEmpty else {
             SwiftyTubeLog.debug("No formats to select from (video-only)")
             return nil
@@ -241,13 +272,16 @@ public enum FormatSelector: Sendable {
 
         let pool = h264PreferredPool(videoOnlyFormats, kind: "video-only")
 
-        let selected = pool.max { a, b in
-            videoFormatScore(a) < videoFormatScore(b)
+        let selected: Format?
+        if preference.height == nil {
+            selected = pool.max { videoFormatScore($0) < videoFormatScore($1) }
+        } else {
+            selected = selectByHeight(pool, preference: preference, by: videoOnlyCappedOrder)
         }
 
         if let selected {
             SwiftyTubeLog.debug(
-                "Selected video-only: itag=\(selected.itag ?? 0)"
+                "Selected video-only (\(preference.rawValue)): itag=\(selected.itag ?? 0)"
                     + " resolution=\(selected.width ?? 0)x\(selected.height ?? 0)"
                     + " codec=\(selected.codec) bitrate=\(selected.bitrate ?? 0)"
             )

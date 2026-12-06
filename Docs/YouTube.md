@@ -365,6 +365,11 @@ case .hls(let url):
 }
 ```
 
+`request.options.videoQuality` caps both the muxed stream and the video-only
+half of `.split`: the tallest stream at or below the cap (avc1 first at equal
+height), or the smallest stream when every one is taller. `.auto` (the default)
+takes the highest resolution.
+
 ## Live streams
 
 Use `resolveVideoStream` when the video might be live. It says whether it is,

@@ -318,13 +318,14 @@ public enum StreamFallback: Sendable {
                 }
 
                 let allFormats = (streamingData.formats ?? []) + (streamingData.adaptiveFormats ?? [])
+                let videoQuality = request.options.videoQuality
 
-                if let muxed = FormatSelector.bestVideoFormat(from: allFormats),
+                if let muxed = FormatSelector.bestVideoFormat(from: allFormats, preference: videoQuality),
                    let url = muxed.url {
                     return ResolvedVideoStream(stream: .muxed(url), isLive: false, clientName: clientName)
                 }
 
-                if let video = FormatSelector.bestVideoOnlyFormat(from: allFormats),
+                if let video = FormatSelector.bestVideoOnlyFormat(from: allFormats, preference: videoQuality),
                    let videoURL = video.url,
                    let audio = FormatSelector.bestAudioFormat(
                        from: allFormats,

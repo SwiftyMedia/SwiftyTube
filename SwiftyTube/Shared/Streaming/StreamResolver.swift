@@ -18,7 +18,8 @@ public struct StreamResolveOptions: Sendable {
     public var forDownload: Bool
     public var audioQuality: AudioQuality
     public var downloadQuality: DownloadQuality
-    /// Resolution cap for the returned muxed stream.
+    /// Resolution cap for the returned muxed stream, and for the video-only
+    /// half of a split stream in `StreamFallback.resolveVideoStream`.
     public var videoQuality: VideoQuality
     /// Prefer a video-bearing format when resolving video playback.
     public var preferVideo: Bool
