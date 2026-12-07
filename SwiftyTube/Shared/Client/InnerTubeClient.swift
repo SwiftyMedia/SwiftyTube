@@ -27,12 +27,28 @@ public actor InnerTubeClient {
     }
 
     var statsYtcfg: StatsYtcfgCache?
+    /// In-flight `primeVisitorData()` so concurrent resolves share one call.
+    var visitorPrimeTask: Task<Void, Never>?
+    /// Clients YouTube has retired, skipped by the stream fallback loops.
+    let retiredClients = RetiredClients()
+    /// Clients whose stream URLs passed the Range check recently.
+    let trustedClients = TrustedClients()
+    /// Duration lookups (`resolveDuration`) running and waiting; see
+    /// `maxDurationFetches`.
+    var durationFetches = 0
+    var durationWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(config: SwiftyTubeConfig, auth: AuthState = .guest) {
+        self.init(config: config, auth: auth, protocolClasses: nil)
+    }
+
+    /// `protocolClasses` lets tests answer requests from a URLProtocol stub.
+    init(config: SwiftyTubeConfig, auth: AuthState, protocolClasses: [AnyClass]?) {
         self.config = config
         self.auth = auth
 
         let sessionConfig = URLSessionConfiguration.default
+        if let protocolClasses { sessionConfig.protocolClasses = protocolClasses }
         sessionConfig.timeoutIntervalForRequest = config.timeoutSeconds
         // Private cookie storage: YouTube rotates __Secure-1PSIDTS/3PSIDTS
         // and friends via Set-Cookie on mutations. URLSession stores them
@@ -190,11 +206,10 @@ public actor InnerTubeClient {
             options: options
         )
         let data = try await postData(endpoint: "player", body: body, client: client)
-        do {
-            return try decoder.decode(T.self, from: data)
-        } catch {
-            throw InnerTubeError.decodingFailed
+        if data.count > Self.offActorParseThreshold {
+            return try await Self.decodeOffActor(data, using: decoder)
         }
+        return try Self.decode(data, using: decoder)
     }
 
     // MARK: - Core POST
@@ -242,15 +257,50 @@ public actor InnerTubeClient {
         retryPolicy: RetryPolicy = .innerTube
     ) async throws -> [String: Any] {
         let data = try await postData(endpoint: endpoint, body: body, client: client, retryPolicy: retryPolicy)
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw InnerTubeError.decodingFailed
-        }
+        let json = data.count > Self.offActorParseThreshold
+            ? try await Self.parseObjectOffActor(data)
+            : try Self.parseObject(data)
         // Every response carries the visitor id; keep the latest for later calls.
         if let responseContext = json["responseContext"] as? [String: Any],
            let visitorData = responseContext["visitorData"] as? String {
             auth.visitorData = visitorData
         }
         return json
+    }
+
+    // MARK: - Parsing
+
+    /// Responses larger than this parse off the actor. Home feeds and long
+    /// playlists run to megabytes, and parsing one on the actor holds up
+    /// every other request on this client (26 ms for 5.5 MB on an M-series
+    /// Mac). A `/player` reply is ~70 KB and parses in well under a
+    /// millisecond, so it parses in place: the hop to another thread and
+    /// back can cost more than that while the app is busy launching.
+    static let offActorParseThreshold = 256 * 1024
+
+    static func parseObject(_ data: Data) throws -> [String: Any] {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw InnerTubeError.decodingFailed
+        }
+        return json
+    }
+
+    /// `parseObject` on the global executor, not the actor.
+    nonisolated static func parseObjectOffActor(_ data: Data) async throws -> [String: Any] {
+        try parseObject(data)
+    }
+
+    private static func decode<T: Decodable>(_ data: Data, using decoder: JSONDecoder) throws -> T {
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw InnerTubeError.decodingFailed
+        }
+    }
+
+    /// `decode` on the global executor, not the actor.
+    private nonisolated static func decodeOffActor<T: Decodable>(_ data: Data, using decoder: JSONDecoder) async throws -> T {
+        try decode(data, using: decoder)
     }
 
     func postData(

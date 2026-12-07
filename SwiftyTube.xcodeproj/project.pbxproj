@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		14D1AA013071169700285F5C /* SwiftyJS in Frameworks */ = {isa = PBXBuildFile; productRef = 14D1AA023071169700285F5C /* SwiftyJS */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXCopyFilesBuildPhase section */
 		14D12CA63071169700285F5C /* CopyFiles */ = {
 			isa = PBXCopyFilesBuildPhase;
@@ -35,6 +39,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				14D1AA013071169700285F5C /* SwiftyJS in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -78,6 +83,7 @@
 			);
 			name = SwiftyTube;
 			packageProductDependencies = (
+				14D1AA023071169700285F5C /* SwiftyJS */,
 			);
 			productName = SwiftyTube;
 			productReference = 14D12CA83071169700285F5C /* libSwiftyTube.a */;
@@ -107,6 +113,9 @@
 			);
 			mainGroup = 14D12C9F3071169700285F5C;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				14D1AA033071169700285F5C /* XCRemoteSwiftPackageReference "SwiftyJS" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 14D12CA93071169700285F5C /* Products */;
 			projectDirPath = "";
@@ -315,6 +324,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		14D1AA033071169700285F5C /* XCRemoteSwiftPackageReference "SwiftyJS" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/SwiftyMedia/SwiftyJS.git";
+			requirement = {
+				kind = exactVersion;
+				version = 0.0.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		14D1AA023071169700285F5C /* SwiftyJS */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 14D1AA033071169700285F5C /* XCRemoteSwiftPackageReference "SwiftyJS" */;
+			productName = SwiftyJS;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 14D12CA03071169700285F5C /* Project object */;
 }

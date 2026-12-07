@@ -7,7 +7,9 @@
 
 import Foundation
 
-// player.js download + 6h disk cache.
+/// player.js on disk, with the current player hash re-checked every 6 h.
+/// The ~3 MB player itself is downloaded only when that hash changes, and
+/// concurrent callers share one check and one download.
 public actor PlayerJsFetcher {
     public static let shared = PlayerJsFetcher()
 
@@ -15,6 +17,12 @@ public actor PlayerJsFetcher {
     private let cacheDirectory: URL?
     private let session: URLSession
     private let configStore: PlayerConfigStore
+    private var stsMemo: (hash: String, sts: Int)?
+    /// The current player kept in memory, so each cipher resolve does not
+    /// re-read and re-decode ~3 MB from disk.
+    private var memoryPlayer: (hash: String, js: String)?
+    /// The hash check (and download, if the hash changed) in progress.
+    private var refresh: Task<(hash: String, js: String), Error>?
 
     public init(
         cacheDirectory: URL? = nil,
@@ -37,8 +45,7 @@ public actor PlayerJsFetcher {
         if let cached = try? loadCachedHash() {
             return cached
         }
-        let (hash, _) = try await fetchPlayerJs()
-        return hash
+        return try await refreshPlayer().hash
     }
 
     // Returns the current player.js content, fetching if needed.
@@ -47,19 +54,38 @@ public actor PlayerJsFetcher {
         if let cached = try loadCachedPlayerJs() {
             return cached
         }
-        let (hash, js) = try await fetchPlayerJs()
-        try saveCache(hash: hash, js: js)
-        return js
+        return try await refreshPlayer().js
+    }
+
+    /// Current hash and player.js together, so they never come from two
+    /// different players across a rotation.
+    public func getPlayer() async throws -> (hash: String, js: String) {
+        try ensureCacheDir()
+        if let info = try? loadHashInfo(), let js = try loadCachedPlayerJs() {
+            return (info.hash, js)
+        }
+        return try await refreshPlayer()
+    }
+
+    /// The cached player if it is still fresh. Never touches the network.
+    public func cachedPlayer() -> (hash: String, js: String)? {
+        guard let info = try? loadHashInfo(), let js = try? loadCachedPlayerJs() else { return nil }
+        return (info.hash, js)
     }
 
     // Returns the signature timestamp from the current player.js,
     // falling back to the player config's sts when extraction fails.
+    // Memoised per hash: the scan covers ~3 MB of source.
     public func getSignatureTimestamp() async throws -> Int {
-        let js = try await getPlayerJs()
-        if let timestamp = try? Self.extractSignatureTimestamp(from: js) {
+        let player = try await getPlayer()
+        if let memo = stsMemo, memo.hash == player.hash {
+            return memo.sts
+        }
+        if let timestamp = try? Self.extractSignatureTimestamp(from: player.js) {
+            stsMemo = (player.hash, timestamp)
             return timestamp
         }
-        let hash = try await getPlayerHash()
+        let hash = player.hash
         if let config = await configStore.config(for: hash), let sts = config.sts {
             SwiftyTubeLog.debug("signatureTimestamp from config: \(sts)")
             return sts
@@ -69,15 +95,37 @@ public actor PlayerJsFetcher {
 
     // MARK: - Fetch Pipeline
 
-    private func fetchPlayerJs() async throws -> (hash: String, js: String) {
+    /// Checks the current hash, sharing one check between concurrent callers.
+    private func refreshPlayer() async throws -> (hash: String, js: String) {
+        if let refresh {
+            return try await refresh.value
+        }
+        let task = Task { try await fetchCurrentPlayer() }
+        refresh = task
+        defer { refresh = nil }
+        return try await task.value
+    }
+
+    /// Fetches the current hash and downloads player.js only when that
+    /// player is not on disk already. Players change every few days, so most
+    /// checks cost one small request instead of a ~3 MB download.
+    private func fetchCurrentPlayer() async throws -> (hash: String, js: String) {
+        try ensureCacheDir()
         let hash = try await fetchPlayerHash()
+        if let js = storedPlayerJs(hash: hash) {
+            memoryPlayer = (hash, js)
+            try saveHashInfo(hash)
+            SwiftyTubeLog.debug("player.js unchanged (hash=\(hash)), keeping the cached copy")
+            return (hash, js)
+        }
         let js = try await downloadPlayerJs(hash: hash)
+        try saveCache(hash: hash, js: js)
         return (hash, js)
     }
 
     private func fetchPlayerHash() async throws -> String {
         let url = URL(string: "https://www.youtube.com/iframe_api")!
-        let (data, _) = try await HttpClient.data(from: url, session: session)
+        let (data, _) = try await HttpClient.validatedData(for: URLRequest(url: url), session: session)
         guard let text = String(data: data, encoding: .utf8) else {
             throw CipherError.invalidResponse("iframe_api not UTF-8")
         }
@@ -94,7 +142,8 @@ public actor PlayerJsFetcher {
     // Downloads player.js for a given hash.
     private func downloadPlayerJs(hash: String) async throws -> String {
         let url = URL(string: "https://www.youtube.com/s/player/\(hash)/player_ias.vflset/en_GB/base.js")!
-        let (data, _) = try await HttpClient.data(from: url, session: session)
+        // Validated: an error page must never be cached as the player.
+        let (data, _) = try await HttpClient.validatedData(for: URLRequest(url: url), session: session)
         guard let js = String(data: data, encoding: .utf8) else {
             throw CipherError.invalidResponse("player.js not UTF-8")
         }
@@ -141,15 +190,26 @@ public actor PlayerJsFetcher {
         guard Date().timeIntervalSince1970 - info.timestamp < cacheLifetime else {
             return nil
         }
-        guard let jsPath = cachePath(hash: info.hash),
-              let js = try? String(contentsOf: jsPath, encoding: .utf8) else {
-            return nil
+        if let memoryPlayer, memoryPlayer.hash == info.hash {
+            return memoryPlayer.js
         }
+        guard let js = storedPlayerJs(hash: info.hash) else { return nil }
         SwiftyTubeLog.debug("Using cached player.js (hash=\(info.hash))")
+        memoryPlayer = (info.hash, js)
         return js
     }
 
+    /// player.js for `hash` from memory or disk, whatever the hash check's age.
+    private func storedPlayerJs(hash: String) -> String? {
+        if let memoryPlayer, memoryPlayer.hash == hash {
+            return memoryPlayer.js
+        }
+        guard let jsPath = cachePath(hash: hash) else { return nil }
+        return try? String(contentsOf: jsPath, encoding: .utf8)
+    }
+
     private func saveCache(hash: String, js: String) throws {
+        memoryPlayer = (hash, js)
         // Save JS file.
         if let jsPath = cachePath(hash: hash) {
             try js.write(to: jsPath, atomically: true, encoding: .utf8)
@@ -162,12 +222,16 @@ public actor PlayerJsFetcher {
                 try? FileManager.default.removeItem(at: url)
             }
         }
-        // Save hash info.
+        try saveHashInfo(hash)
+        SwiftyTubeLog.debug("Cached player.js (hash=\(hash))")
+    }
+
+    /// Records `hash` as current, checked now.
+    private func saveHashInfo(_ hash: String) throws {
         let info = "\(hash)\n\(Date().timeIntervalSince1970)"
         if let infoPath = hashInfoPath {
             try info.write(to: infoPath, atomically: true, encoding: .utf8)
         }
-        SwiftyTubeLog.debug("Cached player.js (hash=\(hash))")
     }
 
     // MARK: - Signature Timestamp Extraction

@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os
 
 /// Loop behavior for `StreamFallback.resolveFirstValid`.
 public struct FallbackPolicy: Sendable {
@@ -19,19 +20,27 @@ public struct FallbackPolicy: Sendable {
     public var expiredCacheFallback: Bool
     /// Prefer AAC, keep first non-AAC aside.
     public var preferAAC: Bool
+    /// Skip the Range check for a client whose URLs passed it in the last
+    /// 10 minutes (on the same `InnerTubeClient`). Saves a round trip per
+    /// song; an app that opts in must report a URL its player cannot open
+    /// with `StreamFallback.streamFailed(videoId:using:cache:)` and resolve
+    /// again, which checks again.
+    public var trustRecentlyValidatedClients: Bool
 
     public init(
         useCache: Bool,
         storeInCache: Bool,
         validateStreams: Bool,
         expiredCacheFallback: Bool,
-        preferAAC: Bool
+        preferAAC: Bool,
+        trustRecentlyValidatedClients: Bool = false
     ) {
         self.useCache = useCache
         self.storeInCache = storeInCache
         self.validateStreams = validateStreams
         self.expiredCacheFallback = expiredCacheFallback
         self.preferAAC = preferAAC
+        self.trustRecentlyValidatedClients = trustRecentlyValidatedClients
     }
 
     /// Playback: cache, validate, expired-cache fallback.
@@ -138,6 +147,38 @@ public struct UpcomingLiveStreamError: Error, LocalizedError, Sendable {
     }
 }
 
+/// PoTokens minted for one resolve, started before the loop reaches a web
+/// client so the mint overlaps the clients tried first.
+final class PoTokenPrefetch: Sendable {
+    private let task: Task<PoTokenResult?, Never>
+    /// nil while minting; then the provider's answer (itself nil on failure).
+    private let finished: OSAllocatedUnfairLock<PoTokenResult??>
+
+    init(videoId: String, provider: @escaping @Sendable (String) async -> PoTokenResult?) {
+        let finished = OSAllocatedUnfairLock<PoTokenResult??>(initialState: nil)
+        self.finished = finished
+        task = Task {
+            let minted = await provider(videoId)
+            finished.withLock { $0 = .some(minted) }
+            return minted
+        }
+    }
+
+    /// The tokens if minting has already finished; never waits.
+    var ready: PoTokenResult? {
+        finished.withLock { $0 ?? nil }
+    }
+
+    /// Waits for minting to finish.
+    var value: PoTokenResult? {
+        get async { await task.value }
+    }
+
+    func cancel() {
+        task.cancel()
+    }
+}
+
 /// Shared fallback loops (player wiring stays in apps).
 public enum StreamFallback: Sendable {
     /// First valid stream across the chain. PoTokens minted lazily.
@@ -151,30 +192,39 @@ public enum StreamFallback: Sendable {
             return cached
         }
 
-        var poTokenTask: Task<PoTokenResult?, Never>?
-        if providers.poTokenProvider != nil,
+        var poTokens: PoTokenPrefetch?
+        if let provider = providers.poTokenProvider,
            request.chain.contains(where: { $0.client.useWebPoTokens }) {
-            let videoId = request.videoId
-            poTokenTask = Task { await providers.poTokenProvider?(videoId) }
+            poTokens = PoTokenPrefetch(videoId: request.videoId, provider: provider)
         }
-        defer { poTokenTask?.cancel() }
+        defer { poTokens?.cancel() }
 
-        func poTokenOptions() async -> (poToken: String?, streamingDataPoToken: String?) {
-            guard let poTokenTask else { return (nil, nil) }
-            let resolved = await poTokenTask.value
-            return (resolved?.playerRequestPoToken, resolved?.streamingDataPoToken)
+        // Direct clients need visitor data: VISIONOS returns no streams
+        // without it and its replies never carry one, so an unprimed guest
+        // would fall through to WEB_REMIX on every song.
+        if request.chain.needsVisitorData {
+            await innerTube.primeVisitorData()
         }
+        let isGuest = await innerTube.auth.sapisid == nil
 
         var lastError: Error?
         var nonAACFallback: PlaybackResult?
+        var preparer = providers.preparer()
+        var progress = ChainProgress(retired: innerTube.retiredClients)
 
         for entry in request.chain {
+            if progress.shouldSkip(entry.client) { continue }
+            preparer.start(for: entry.client)
             var options = request.options
-            if entry.client.useWebPoTokens, poTokenTask != nil {
-                let minted = await poTokenOptions()
-                options.poToken = minted.poToken ?? options.poToken
-                options.streamingDataPoToken = minted.streamingDataPoToken
-                    ?? options.streamingDataPoToken
+            if entry.client.useWebPoTokens, let poTokens {
+                // Only the stream URL needs a token (yt-dlp sends web_music's
+                // /player request without one), so the request goes out now
+                // and carries the player token only if minting has finished.
+                options.poToken = poTokens.ready?.playerRequestPoToken ?? options.poToken
+                let given = options.streamingDataPoToken
+                options.pendingStreamingDataPoToken = {
+                    await poTokens.value?.streamingDataPoToken ?? given
+                }
             }
 
             do {
@@ -187,13 +237,28 @@ public enum StreamFallback: Sendable {
                 )
 
                 if request.policy.validateStreams, !entry.skipValidation {
-                    let valid = await StreamResolver.validateStream(
-                        url: result.streamUrl,
-                        onStreamRejection: providers.onStreamRejection
-                    )
-                    guard valid else {
+                    let trusted = innerTube.trustedClients
+                    if request.policy.trustRecentlyValidatedClients, trusted.isTrusted(entry.client) {
+                        SwiftyTubeLog.debug("\(result.clientName) URLs passed recently, skipping Range validation")
+                    } else {
+                        let valid = await StreamResolver.validateStream(
+                            url: result.streamUrl,
+                            onStreamRejection: providers.onStreamRejection
+                        )
+                        guard valid else {
+                            trusted.failed(entry.client)
+                            lastError = StreamError.validationFailed(result.clientName)
+                            SwiftyTubeLog.debug("\(result.clientName) Range validation failed, trying next")
+                            continue
+                        }
+                        trusted.passed(entry.client)
+                    }
+                } else if request.policy.validateStreams, isGuest, entry.client.useWebPoTokens,
+                          let tail = StreamResolver.tailRange(of: result.streamUrl) {
+                    // Not a cipher failure, so no onStreamRejection.
+                    guard await StreamResolver.validateStream(url: result.streamUrl, range: tail) else {
                         lastError = StreamError.validationFailed(result.clientName)
-                        SwiftyTubeLog.debug("\(result.clientName) Range validation failed, trying next")
+                        SwiftyTubeLog.notice("\(result.clientName) stream stops after the first MB signed out (PoToken not accepted)")
                         continue
                     }
                 }
@@ -214,6 +279,7 @@ public enum StreamFallback: Sendable {
             } catch {
                 lastError = error
                 SwiftyTubeLog.error("\(entry.client.clientName) failed: \(error.localizedDescription)")
+                progress.note(error, from: entry.client)
             }
         }
 
@@ -228,6 +294,18 @@ public enum StreamFallback: Sendable {
             return expired
         }
         throw lastError ?? StreamError.allClientsFailed
+    }
+
+    /// Tells SwiftyTube the player could not open (or lost) a stream from
+    /// `resolveFirstValid`: drops the cached URL and stops trusting recently
+    /// validated clients, so the next resolve checks its URL again.
+    public static func streamFailed(
+        videoId: String,
+        using innerTube: InnerTubeClient,
+        cache: StreamCache = .shared
+    ) async {
+        innerTube.trustedClients.removeAll()
+        await cache.remove(videoId: videoId)
     }
 
     /// Muxed URL or split pair. Throws `noSuitableFormat`.
@@ -249,8 +327,15 @@ public enum StreamFallback: Sendable {
         providers: StreamResolveProviders = .none
     ) async throws -> ResolvedVideoStream {
         var lastError: Error?
+        var preparer = providers.preparer()
+        var progress = ChainProgress(retired: innerTube.retiredClients)
+        if request.chain.needsVisitorData {
+            await innerTube.primeVisitorData()
+        }
 
         for entry in request.chain {
+            if progress.shouldSkip(entry.client) { continue }
+            preparer.start(for: entry.client)
             let clientName = entry.client.clientName
             do {
                 let signatureTimestamp: Int?
@@ -280,7 +365,9 @@ public enum StreamFallback: Sendable {
                 }
 
                 if let status = playability?.status, status != "OK" {
-                    lastError = StreamError.unplayable(reason: playability?.reason ?? status)
+                    let error = StreamError.unplayable(reason: playability?.reason ?? status)
+                    lastError = error
+                    progress.note(error, from: entry.client)
                     continue
                 }
 
@@ -352,6 +439,7 @@ public enum StreamFallback: Sendable {
             } catch {
                 lastError = error
                 SwiftyTubeLog.error("Video resolution failed for \(clientName): \(error)")
+                progress.note(error, from: entry.client)
             }
         }
 

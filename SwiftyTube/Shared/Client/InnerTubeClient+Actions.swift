@@ -41,6 +41,29 @@ public extension InnerTubeClient {
         _ = try await browse(browseId: homeId, client: client, locale: locale)
     }
 
+    /// Playback-grade visitor data for a client that has none, via the
+    /// `guide` endpoint (about 150 ms) and the home browse if that comes
+    /// back without one. `visitor_id` is not enough: VISIONOS still returns
+    /// no streams with the visitor data it hands out. No-op once set;
+    /// concurrent callers share one request; failures are ignored.
+    func primeVisitorData() async {
+        if auth.visitorData != nil { return }
+        if let visitorPrimeTask {
+            await visitorPrimeTask.value
+            return
+        }
+        let task = Task { [self] in
+            let body: [String: Any] = ["context": contextDict(client: nil, locale: nil)]
+            _ = try? await post(endpoint: "guide", body: body, client: nil, retryPolicy: .singleAttempt)
+            if auth.visitorData == nil {
+                try? await ensureVisitorData()
+            }
+        }
+        visitorPrimeTask = task
+        await task.value
+        visitorPrimeTask = nil
+    }
+
     /// Duration only, via the iOS client.
     func fetchDuration(videoId: String) async throws -> Int {
         let response: PlayerResponse = try await playerResponse(videoId: videoId, client: .iOS)
@@ -74,18 +97,47 @@ public extension InnerTubeClient {
         }
     }
 
-    /// Cached duration, else fetch. Nil while another task fetches.
+    /// Most `/player` requests `resolveDuration` keeps in flight. A screen of
+    /// song rows asks for a dozen or more durations at once; the rest wait
+    /// so they don't crowd out the request that starts playback.
+    static let maxDurationFetches = 4
+
+    /// Cached duration, else fetch. Nil while another task fetches, or if
+    /// the caller is cancelled (a row scrolled away) before its turn.
     func resolveDuration(videoId: String) async -> Int? {
         if let cached = DurationCache.get(videoId), cached > 0 {
             return cached
         }
         guard !DurationCache.isPending(videoId) else { return nil }
         DurationCache.markPending(videoId)
+        await acquireDurationSlot()
+        defer { releaseDurationSlot() }
+        guard !Task.isCancelled else {
+            DurationCache.clearPending(videoId)
+            return nil
+        }
         do {
             return try await fetchDuration(videoId: videoId)
         } catch {
             DurationCache.clearPending(videoId)
             return nil
+        }
+    }
+
+    private func acquireDurationSlot() async {
+        if durationFetches < Self.maxDurationFetches {
+            durationFetches += 1
+            return
+        }
+        await withCheckedContinuation { durationWaiters.append($0) }
+    }
+
+    /// Hands the slot straight to the next waiter, if any.
+    private func releaseDurationSlot() {
+        if durationWaiters.isEmpty {
+            durationFetches -= 1
+        } else {
+            durationWaiters.removeFirst().resume()
         }
     }
 

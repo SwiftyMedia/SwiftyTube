@@ -52,8 +52,7 @@ public extension InnerTubeClient {
 
         let (data, http) = try await HttpClient.data(for: request, session: session)
         guard (200 ... 299).contains(http.statusCode),
-              let html = String(data: data, encoding: .utf8),
-              let cfg = YouTubeYtcfg.fromWatchPageHTML(html) else {
+              let cfg = await Self.ytcfg(fromWatchPage: data) else {
             throw InnerTubeError.httpError(statusCode: http.statusCode, data: data)
         }
         statsYtcfg = InnerTubeClient.StatsYtcfgCache(origin: origin, value: cfg, fetchedAt: Date())
@@ -197,6 +196,11 @@ public extension InnerTubeClient {
         )
     }
 
+    /// Watch pages are ~1 MB of HTML; scan them off the actor.
+    private nonisolated static func ytcfg(fromWatchPage data: Data) async -> YouTubeYtcfg? {
+        guard let html = String(data: data, encoding: .utf8) else { return nil }
+        return YouTubeYtcfg.fromWatchPageHTML(html)
+    }
 }
 
 extension InnerTubeClient {

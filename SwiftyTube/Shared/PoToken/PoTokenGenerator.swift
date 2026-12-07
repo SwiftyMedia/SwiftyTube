@@ -12,9 +12,12 @@ public actor PoTokenGenerator: NSObject {
     public static let shared = PoTokenGenerator()
 
     private var webView: WKWebView?
-    private var webViewReady = false
-    private var loadingWebView = false
-    private var minterReady = false
+    /// One page load and one minter setup, shared by every caller that
+    /// arrives while it runs. Each costs a WebKit launch or a BotGuard run
+    /// plus two network round trips, so concurrent resolves must not each
+    /// start their own. Cleared on failure so the next caller retries.
+    private var webViewLoad: Task<WKWebView, Error>?
+    private var minterSetup: Task<Void, Error>?
 
     private let bundle: Bundle
     private let botGuard: BotGuardService
@@ -38,18 +41,21 @@ public actor PoTokenGenerator: NSObject {
     }
 
     private func ensureWebView() async throws {
-        if webViewReady { return }
-        if loadingWebView {
-            let deadline = Date().addingTimeInterval(10)
-            while loadingWebView, Date() < deadline {
-                try await Task.sleep(nanoseconds: 100_000_000)
-            }
+        if let webViewLoad {
+            _ = try await webViewLoad.value
             return
         }
+        let load = Task { try await self.loadWebView() }
+        webViewLoad = load
+        do {
+            _ = try await load.value
+        } catch {
+            if webViewLoad == load { webViewLoad = nil }
+            throw error
+        }
+    }
 
-        loadingWebView = true
-        defer { loadingWebView = false }
-
+    private func loadWebView() async throws -> WKWebView {
         guard let html = Self.html(bundle: bundle) else {
             throw BotGuardError.invalidResponse
         }
@@ -70,51 +76,84 @@ public actor PoTokenGenerator: NSObject {
         self.webView = wv
 
         try await waitForPageLoad(wv, timeout: 10)
-        self.webViewReady = true
+        return wv
     }
 
+    /// Waits for the harness script itself: `readyState` can already say
+    /// "complete" for the blank page before `loadHTMLString` commits.
     @MainActor
     private func waitForPageLoad(_ webView: WKWebView, timeout: TimeInterval) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            let state = (try? await webView.evaluateJavaScript("document.readyState")) as? String
-            if state == "complete" { return }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            let state = (try? await webView.evaluateJavaScript("typeof runBotGuard")) as? String
+            if state == "function" { return }
+            try? await Task.sleep(nanoseconds: 20_000_000)
         }
         SwiftyTubeLog.notice("PoToken WebView load wait timed out - continuing")
     }
 
-    public func generate(videoId: String, sessionId: String?) async throws -> PoTokenResult {
-        try await ensureWebView()
-        try await ensureMinter()
-
-        let sessionIdStr = sessionId ?? "SESSION"
-        do {
-            let playerToken = try await generatePoToken(sessionIdStr)
-            let streamingToken = try await generatePoToken(videoId)
-            return PoTokenResult(
-                playerRequestPoToken: playerToken,
-                streamingDataPoToken: streamingToken
-            )
-        } catch {
-            SwiftyTubeLog.error("Token generation failed, re-creating minter...")
-            minterReady = false
-            try await ensureMinter()
-            let playerToken = try await generatePoToken(sessionIdStr)
-            let streamingToken = try await generatePoToken(videoId)
-            return PoTokenResult(
-                playerRequestPoToken: playerToken,
-                streamingDataPoToken: streamingToken
-            )
+    /// Loads the WebView and builds the minter in the background so the
+    /// first web-client stream does not pay for it. Safe to call repeatedly.
+    public nonisolated func prewarm(videoId: String = "dQw4w9WgXcQ") {
+        Task(priority: .utility) {
+            _ = try? await self.generate(videoId: videoId, sessionId: nil)
         }
     }
 
-    private func ensureMinter() async throws {
-        if minterReady { return }
+    public func generate(videoId: String, sessionId: String?) async throws -> PoTokenResult {
+        let setup = try await ensureMinter()
 
-        // 1. Create BotGuard challenge.
+        let sessionIdStr = sessionId ?? "SESSION"
+        do {
+            return try await mintTokens(videoId: videoId, sessionId: sessionIdStr)
+        } catch {
+            SwiftyTubeLog.error("Token generation failed, re-creating minter...")
+            if minterSetup == setup { minterSetup = nil }
+            try await ensureMinter()
+            return try await mintTokens(videoId: videoId, sessionId: sessionIdStr)
+        }
+    }
+
+    private func mintTokens(videoId: String, sessionId: String) async throws -> PoTokenResult {
+        let playerToken = try await generatePoToken(sessionId)
+        let streamingToken = try await generatePoToken(videoId)
+        return PoTokenResult(
+            playerRequestPoToken: playerToken,
+            streamingDataPoToken: streamingToken
+        )
+    }
+
+    /// Joins the setup in flight or starts one; returns it so a caller whose
+    /// mint fails can drop exactly that setup.
+    @discardableResult
+    private func ensureMinter() async throws -> Task<Void, Error> {
+        if let minterSetup {
+            try await minterSetup.value
+            return minterSetup
+        }
+        let setup = Task { try await self.buildMinter() }
+        minterSetup = setup
+        do {
+            try await setup.value
+        } catch {
+            if minterSetup == setup { minterSetup = nil }
+            throw error
+        }
+        return setup
+    }
+
+    private func buildMinter() async throws {
+        // 1. Create BotGuard challenge. The round trip does not need the
+        // page, so it runs while the WebView boots instead of after.
         SwiftyTubeLog.debug("Creating BotGuard challenge...")
-        let challenge = try await botGuard.createChallenge()
+        async let created = botGuard.createChallenge()
+        try await ensureWebView()
+        let challenge: BotGuardChallenge
+        do {
+            challenge = try await created
+        } catch {
+            challenge = try await botGuard.createChallenge()
+        }
         SwiftyTubeLog.debug(
             "Challenge: program=\(challenge.program.prefix(50))..." +
                 " globalName=\(challenge.globalName ?? "?")"
@@ -149,8 +188,6 @@ public actor PoTokenGenerator: NSObject {
             createPoTokenMinter(window.__webPoSignalOutput, \(integrityTokenU8))
         """)
         SwiftyTubeLog.debug("Minter created")
-
-        minterReady = true
     }
 
     /// Runs a BotGuard engagement-attestation challenge (from `/att/get`)

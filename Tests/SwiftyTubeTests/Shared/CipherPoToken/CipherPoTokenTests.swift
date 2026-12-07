@@ -64,32 +64,6 @@ struct CipherPoTokenTests {
         #expect(try PlayerJsFetcher.extractSignatureTimestamp(from: js) == 18976)
     }
 
-    @Test("Heuristic cipher extraction finds split/join function")
-    func heuristicExtraction() async throws {
-        // Minified assignment form, as found in real player.js.
-        let js = """
-        var other=function(a){return a+1;};
-        var dD=function(s){var x=s.split("").reverse();return x.join("");};
-        """
-        let extractor = FunctionNameExtractor()
-        let found = try await extractor.extract(from: js)
-        #expect(found.sigJs.contains("split"))
-        #expect(found.sigJs.contains("join"))
-    }
-
-    @Test("HTML patch exports cipher entry points")
-    func htmlPatch() {
-        let patched = CipherHTMLBuilder.patchPlayerJs(
-            playerJs: "code;})(_yt_player);",
-            sigConfig: "Ab(12,34,INPUT)",
-            nClass: "W_",
-            nJsExpression: nil,
-            playerHash: "abc"
-        )
-        #expect(patched.contains("window._cipherSigFunc"))
-        #expect(patched.contains("window._buildSignedUrl"))
-    }
-
     @Test("BotGuard parsing helpers")
     func botGuardParsing() throws {
         #expect(BotGuardService.descramble("Bwg.") == "hi")
@@ -117,5 +91,6 @@ struct CipherPoTokenTests {
         #expect(providers.cipherURL != nil)
         #expect(providers.playerJs != nil)
         #expect(providers.onStreamRejection != nil)
+        #expect(providers.prepare != nil)
     }
 }

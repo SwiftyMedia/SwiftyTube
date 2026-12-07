@@ -129,4 +129,46 @@ struct StreamFallbackTests {
             Issue.record("wrong error: \(error)")
         }
     }
+
+    @Test("Tail range covers the last KiB of streams over about 1 MB")
+    func tailRangeFromContentLength() {
+        let base = "https://rr1---sn-x.googlevideo.com/videoplayback?itag=251&mime=audio%2Fwebm"
+        #expect(StreamResolver.tailRange(of: base + "&clen=3500000") == "bytes=3498976-3499999")
+        #expect(StreamResolver.tailRange(of: base + "&clen=900000") == nil)
+        #expect(StreamResolver.tailRange(of: base) == nil)
+        #expect(StreamResolver.tailRange(of: base + "&clen=abc") == nil)
+    }
+
+    @Test("Prepare fires once, at the caller's priority, when the chain reaches a signing client")
+    func prepareWaitsForASigningClient() async throws {
+        let calls = PrepareCalls()
+        let providers = StreamResolveProviders(prepare: { await calls.record(Task.currentPriority) })
+        try await Task(priority: .userInitiated) {
+            var preparer = providers.preparer()
+            preparer.start(for: .androidVr1_65_10)
+            preparer.start(for: .iOS)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            #expect(await calls.priorities.isEmpty)
+
+            preparer.start(for: .tvHtml5SimplyEmbedded)
+            preparer.start(for: .webRemix)
+        }.value
+        for _ in 0..<100 where await calls.priorities.isEmpty {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(await calls.priorities == [.userInitiated])
+    }
+
+    @Test("Only chains with a direct client need visitor data")
+    func visitorDataNeededForDirectClients() {
+        #expect(ClientFallbackChain.preferred.needsVisitorData)
+        #expect(![FallbackClient(client: .webRemix, skipValidation: true)].needsVisitorData)
+        #expect(![FallbackClient]().needsVisitorData)
+    }
+}
+
+private actor PrepareCalls {
+    private(set) var priorities: [TaskPriority] = []
+    func record(_ priority: TaskPriority) { priorities.append(priority) }
 }

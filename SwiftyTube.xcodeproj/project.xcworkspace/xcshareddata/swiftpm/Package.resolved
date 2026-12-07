@@ -1,0 +1,15 @@
+{
+  "originHash" : "45db95d2bec204c317ac42b94c447a15462948c994df7a5a91682426889de6c3",
+  "pins" : [
+    {
+      "identity" : "swiftyjs",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/SwiftyMedia/SwiftyJS.git",
+      "state" : {
+        "revision" : "ede8477df19d2a903ce02ec21680229bf0e00f41",
+        "version" : "0.0.1"
+      }
+    }
+  ],
+  "version" : 3
+}

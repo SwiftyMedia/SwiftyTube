@@ -26,7 +26,12 @@ extension StreamFallback {
         clients: [YouTubeClient] = hlsManifestClients
     ) async throws -> String {
         var lastError: Error = StreamError.noSuitableFormat
+        if clients.contains(where: { !$0.useWebPoTokens }) {
+            await innerTube.primeVisitorData()
+        }
+        var progress = ChainProgress(retired: innerTube.retiredClients)
         for client in clients {
+            if progress.shouldSkip(client) { continue }
             do {
                 let response: PlayerResponse = try await innerTube.playerResponse(videoId: videoId, client: client)
                 let playability = response.playabilityStatus
@@ -38,6 +43,7 @@ extension StreamFallback {
                 }
                 if let status = playability?.status, status != "OK" {
                     lastError = StreamError.unplayable(reason: playability?.reason ?? status)
+                    progress.note(lastError, from: client)
                     continue
                 }
                 guard let url = response.streamingData?.hlsManifestUrl, !url.isEmpty else {

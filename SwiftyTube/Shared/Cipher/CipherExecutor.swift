@@ -7,37 +7,46 @@
 
 import Foundation
 
-/// Cipher calls via the shared WebView, plus one-line provider wiring.
+/// Cipher calls on SwiftyJS (player.js in JavaScriptCore, no WebView), plus
+/// one-line provider wiring.
 public actor CipherExecutor {
     public static let shared = CipherExecutor()
 
-    private let customWebView: CipherWebView?
     private let fetcher: PlayerJsFetcher
+    private let engine: JSCipherEngine
 
-    public init(webView: CipherWebView? = nil, fetcher: PlayerJsFetcher = .shared) {
-        self.customWebView = webView
-        self.fetcher = fetcher
+    public init(fetcher: PlayerJsFetcher = .shared) {
+        self.init(fetcher: fetcher, engine: fetcher === PlayerJsFetcher.shared ? .shared : JSCipherEngine(fetcher: fetcher))
     }
 
-    public func resolveCipherURL(
-        cipherText: String,
-        playerJs: String,
-        playerHash: String?
-    ) async throws -> String {
-        _ = playerJs
-        _ = playerHash
-        let view: CipherWebView
-        if let customWebView {
-            view = customWebView
-        } else {
-            view = await CipherWebView.shared
-        }
-        try await view.load()
-        return try await view.resolveCipherURL(cipherText: cipherText)
+    init(fetcher: PlayerJsFetcher, engine: JSCipherEngine) {
+        self.fetcher = fetcher
+        self.engine = engine
+    }
+
+    /// Signs a `signatureCipher` / `cipher` value and rewrites its `n`.
+    public func resolveCipherURL(cipherText: String) async throws -> String {
+        try await engine.resolveCipherURL(cipherText: cipherText)
     }
 
     public func getSignatureTimestamp() async throws -> Int {
         try await fetcher.getSignatureTimestamp()
+    }
+
+    /// Compiles the current player in the background so the first ciphered
+    /// stream does not wait for it. `allowNetwork: false` only uses a fresh
+    /// on-disk player; apps can pass `true` at launch.
+    public nonisolated func prewarm(allowNetwork: Bool = false, priority: TaskPriority = .utility) {
+        engine.prewarm(allowNetwork: allowNetwork, priority: priority)
+    }
+
+    /// Compiles the current player now, at the caller's priority.
+    /// `StreamResolveProviders.live` runs it when a resolve reaches a client
+    /// that signs its streams, with `allowNetwork` set: that client's
+    /// `signatureTimestamp` lookup needs the same player anyway, and the two
+    /// share one hash check and download.
+    public nonisolated func prepare(allowNetwork: Bool = false) async {
+        await engine.prepare(allowNetwork: allowNetwork)
     }
 }
 
@@ -46,15 +55,12 @@ public extension StreamResolveProviders {
     static var live: StreamResolveProviders {
         StreamResolveProviders(
             signatureTimestamp: { try? await PlayerJsFetcher.shared.getSignatureTimestamp() },
-            cipherURL: { cipherText, playerJs in
-                try await CipherExecutor.shared.resolveCipherURL(
-                    cipherText: cipherText,
-                    playerJs: playerJs,
-                    playerHash: nil
-                )
+            cipherURL: { cipherText, _ in
+                try await CipherExecutor.shared.resolveCipherURL(cipherText: cipherText)
             },
             playerJs: { try await PlayerJsFetcher.shared.getPlayerJs() },
-            onStreamRejection: { await PlayerConfigStore.shared.notifyStreamRejection() }
+            onStreamRejection: { await PlayerConfigStore.shared.notifyStreamRejection() },
+            prepare: { await CipherExecutor.shared.prepare(allowNetwork: true) }
         )
     }
 }

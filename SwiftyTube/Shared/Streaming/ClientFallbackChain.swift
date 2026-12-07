@@ -45,3 +45,11 @@ public enum ClientFallbackChain: Sendable {
     /// Same order for downloads (validation stays on).
     public static var forDownload: [FallbackClient] { preferred }
 }
+
+extension Array where Element == FallbackClient {
+    /// A direct (non-web) client is in the chain; those return no streams
+    /// for a guest without visitor data.
+    var needsVisitorData: Bool {
+        contains { !$0.client.useWebPoTokens }
+    }
+}

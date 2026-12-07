@@ -7,9 +7,13 @@ let package = Package(
     products: [
         .library(name: "SwiftyTube", type: .static, targets: ["SwiftyTube"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/SwiftyMedia/SwiftyJS.git", exact: "0.0.1")
+    ],
     targets: [
         .target(
             name: "SwiftyTube",
+            dependencies: [.product(name: "SwiftyJS", package: "SwiftyJS")],
             path: "SwiftyTube",
             resources: [.copy("Resources/po_token.html"), .copy("Resources/player_configs.json")]
         ),

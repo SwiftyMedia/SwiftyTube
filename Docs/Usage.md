@@ -377,7 +377,49 @@ let result = try await StreamFallback.resolveFirstValid(
 let download = StreamResolveRequest.download(videoId: id) // no cache, AAC preferred
 ```
 
-`.live` wires the shared cipher fetcher, WebView, config store, and format tracking. Add yours:
+Signed out, two things happen before a URL comes back:
+
+- A client with no visitor data gets some first (one `guide` call, about
+  150 ms, once). VISIONOS returns no streams without it, and its own replies
+  never include one.
+- A web-client URL (WEB_REMIX, WEB) longer than about 1 MB is checked at its
+  tail. Signed out, googlevideo stops serving those URLs after about the first
+  MB unless it accepts the GVS PoToken. When it doesn't, the client counts as
+  failed instead of returning a URL that 403s on open.
+
+PoTokens are minted from the start of the resolve, alongside the clients
+tried first. A web client's `/player` request does not wait for them: it
+carries the player PoToken only if minting has already finished (yt-dlp sends
+none for web_music), and the GVS token is awaited only when it is appended to
+the stream URL (`&pot=`). So a cold first mint overlaps the request and the
+cipher instead of coming before them.
+
+The chain stops early in two cases:
+
+- A client answers "This content isn't available, try again later": YouTube
+  has rate-limited the session, and the other direct clients give the same
+  answer for that video. They are skipped; web clients are still tried. The
+  next resolve starts from the top again.
+- A client answers "YouTube is no longer supported in this application or
+  device": that client version is retired. The `InnerTubeClient` skips it
+  from then on.
+
+Each URL gets a 1 KiB Range request before it comes back (one round trip,
+40 to 120 ms). An app that can recover from a URL its player cannot open can
+skip that check for clients whose URLs passed it in the last 10 minutes:
+
+```swift
+var request = StreamResolveRequest.playback(videoId: id)
+request.policy.trustRecentlyValidatedClients = true
+let result = try await StreamFallback.resolveFirstValid(request, using: tube, providers: .live)
+
+// Later, if the player cannot open result.streamUrl (or it dies mid-play):
+await StreamFallback.streamFailed(videoId: id, using: tube)
+// drops the cached URL and the trust, so resolving again checks the URL
+```
+
+`.live` wires the shared cipher fetcher, SwiftyJS cipher engine, config
+store, and format tracking. Add yours:
 
 ```swift
 var providers = StreamResolveProviders.live
@@ -413,6 +455,21 @@ if let seconds = await tube.resolveDuration(videoId: id) { ... }
 // completion posts NotificationCenter .durationDidUpdate with ["videoId": id]
 ```
 
+Each lookup is a `/player` request, and at most four run at once; the rest
+wait their turn. A lookup whose task is cancelled before its turn (a row that
+scrolled away) returns nil without a request.
+
+A video's length never changes, so keep them between launches. Call this once
+at launch, before the first lookups:
+
+```swift
+let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+DurationCache.persist(to: caches.appendingPathComponent("SwiftyTube/durations.json"))
+```
+
+It loads the saved durations and writes new ones there (2 s after a change,
+newest 5,000 kept).
+
 ## PoTokens and cipher (standalone)
 
 ```swift
@@ -420,11 +477,52 @@ let tokens = try await PoTokenGenerator.shared.generate(videoId: id, sessionId: 
 // tokens.playerRequestPoToken → /player body, .streamingDataPoToken → &pot=
 
 let sts = try await PlayerJsFetcher.shared.getSignatureTimestamp()
-let url = try await CipherExecutor.shared.resolveCipherURL(
-    cipherText: cipher, playerJs: js, playerHash: nil
-)
+let url = try await CipherExecutor.shared.resolveCipherURL(cipherText: cipher)
 let config = await PlayerConfigStore.shared.config(for: hash)
 ```
+
+Cipher runs on [SwiftyJS](https://github.com/SwiftyMedia/SwiftyJS): player.js is compiled once per
+player in JavaScriptCore on a background queue (about 60-100 ms, against
+300 ms or more for the hidden WebView's cold start) and each signature or `n`
+call then takes well under a millisecond, with no main-thread hops. Registry
+hints are used when the player is known; for a new player SwiftyJS reads
+them from the source itself and checks them before use, so a rotation does
+not wait on a registry refresh. When the registry later learns new hints for
+a player that is already compiled, they are checked in the loaded player (a
+few milliseconds) rather than compiling it again. Only the player in use stays
+loaded: an older one is dropped 30 s after its last use, and on a memory
+warning. There is no WebView cipher path any more:
+if SwiftyJS cannot sign a stream, that client fails and the fallback chain
+moves on to the next one.
+
+Warm it up so the first ciphered stream never waits for the compile:
+
+```swift
+// At launch, at utility priority (downloads player.js if it isn't cached):
+CipherExecutor.shared.prewarm(allowNetwork: true)
+// PoToken WebView + minter, off the playback path:
+PoTokenGenerator.shared.prewarm()
+```
+
+The PoToken warm-up is the bigger of the two: the first mint launches
+WebKit's web content, GPU and networking processes (about 0.6 s on a
+simulator) before BotGuard can run, and a resolve that has to wait for it
+starts that much later. Concurrent `generate` calls share one page load and
+one minter setup, and a resolve that ends early (a direct client answered)
+does not cancel it, so the next song finds the minter ready.
+
+`StreamFallback` also calls `providers.prepare` (set by `.live`) when a
+resolve first reaches a client that signs its streams (WEB_REMIX, WEB and the
+TV clients). It compiles the player at the resolve's priority, in parallel
+with that client's PoToken wait and InnerTube request. Songs a direct client
+answers never load player.js.
+
+player.js stays on disk; every 6 h the current player hash is checked again
+(one small request, shared by everything that needs the player at that
+moment), and the ~3 MB player is downloaded only when the hash has changed.
+
+PoTokens stay on the WebView: BotGuard only issues an integrity token to a
+real browser engine, and a headless JavaScriptCore page does not get one.
 
 `po_token.html` ships with the package; apps with their own copy keep working as a fallback.
 

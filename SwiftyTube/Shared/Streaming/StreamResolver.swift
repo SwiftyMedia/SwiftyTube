@@ -23,6 +23,10 @@ public struct StreamResolveOptions: Sendable {
     public var videoQuality: VideoQuality
     /// Prefer a video-bearing format when resolving video playback.
     public var preferVideo: Bool
+    /// Set by `StreamFallback` while the PoToken is still being minted.
+    /// Replaces `streamingDataPoToken` and is awaited only once the stream
+    /// URL is known, so the mint overlaps the /player request and cipher.
+    var pendingStreamingDataPoToken: (@Sendable () async -> String?)?
 
     public init(
         poToken: String? = nil,
@@ -61,6 +65,12 @@ public struct StreamResolveProviders: Sendable {
     public var poTokenProvider: (@Sendable (String) async -> PoTokenResult?)?
     /// Persist hook per resolve. Never throws.
     public var resolvedFormatHandler: (@Sendable (ResolvedFormatInfo) async -> Void)?
+    /// Fired (not awaited) once per fallback resolve, when the chain reaches
+    /// the first client that signs its streams (`useSignatureTimestamp`), so
+    /// slow setup such as compiling player.js overlaps that client's PoToken
+    /// wait and InnerTube request. Resolves that a direct client answers
+    /// never fire it.
+    public var prepare: (@Sendable () async -> Void)?
 
     public init(
         signatureTimestamp: (@Sendable () async -> Int?)? = nil,
@@ -68,7 +78,8 @@ public struct StreamResolveProviders: Sendable {
         playerJs: (@Sendable () async throws -> String)? = nil,
         onStreamRejection: (@Sendable () async -> Void)? = nil,
         poTokenProvider: (@Sendable (String) async -> PoTokenResult?)? = nil,
-        resolvedFormatHandler: (@Sendable (ResolvedFormatInfo) async -> Void)? = nil
+        resolvedFormatHandler: (@Sendable (ResolvedFormatInfo) async -> Void)? = nil,
+        prepare: (@Sendable () async -> Void)? = nil
     ) {
         self.signatureTimestamp = signatureTimestamp
         self.cipherURL = cipherURL
@@ -76,6 +87,29 @@ public struct StreamResolveProviders: Sendable {
         self.onStreamRejection = onStreamRejection
         self.poTokenProvider = poTokenProvider
         self.resolvedFormatHandler = resolvedFormatHandler
+        self.prepare = prepare
+    }
+
+    /// Fires `prepare` at most once per fallback loop.
+    func preparer() -> Preparer {
+        Preparer(prepare: prepare)
+    }
+
+    /// Fires `prepare` the first time the loop reaches a signing client.
+    struct Preparer {
+        private var prepare: (@Sendable () async -> Void)?
+
+        init(prepare: (@Sendable () async -> Void)?) {
+            self.prepare = prepare
+        }
+
+        /// The caller is about to wait on this client, so the setup is on the
+        /// critical path: the task inherits the caller's priority.
+        mutating func start(for client: YouTubeClient) {
+            guard client.useSignatureTimestamp, let prepare else { return }
+            self.prepare = nil
+            Task { await prepare() }
+        }
     }
 
     public static let none = StreamResolveProviders()
@@ -148,6 +182,7 @@ public enum StreamResolver: Sendable {
             throw StreamError.unplayable(reason: "No playability status in response")
         }
 
+        var toleratedReason: String?
         if playabilityStatus.status != "OK" {
             let reason = playabilityStatus.reason ?? "Unknown"
             // Tolerate non-OK clients that still return formats.
@@ -156,12 +191,15 @@ public enum StreamResolver: Sendable {
                 throw StreamError.unplayable(reason: reason)
             }
             SwiftyTubeLog.notice("Status=\(playabilityStatus.status ?? "?") (\(reason)) - attempting formats anyway")
+            toleratedReason = reason
         } else {
             SwiftyTubeLog.debug("Playable: status=OK")
         }
 
         guard let streamingData = response.streamingData else {
-            throw StreamError.noStreams
+            // Nothing to try after all: report YouTube's reason so the
+            // fallback loop can tell a rate limit from a missing format.
+            throw toleratedReason.map { StreamError.unplayable(reason: $0) } ?? StreamError.noStreams
         }
 
         let adaptiveFormats = streamingData.adaptiveFormats ?? []
@@ -225,8 +263,16 @@ public enum StreamResolver: Sendable {
             throw StreamError.noStreamUrl
         }
 
+        var streamingPoToken: String?
+        if client.useWebPoTokens {
+            if let pending = options.pendingStreamingDataPoToken {
+                streamingPoToken = await pending()
+            } else {
+                streamingPoToken = options.streamingDataPoToken
+            }
+        }
         var finalStreamUrl = streamUrl
-        if let pot = options.streamingDataPoToken, client.useWebPoTokens {
+        if let pot = streamingPoToken {
             finalStreamUrl = Self.appendingPoToken(to: finalStreamUrl, pot: pot)
             SwiftyTubeLog.debug("Appended &pot= to stream URL")
         }
@@ -241,7 +287,7 @@ public enum StreamResolver: Sendable {
                   let url = videoFormat.url, !url.isEmpty else {
                 return nil
             }
-            guard let pot = options.streamingDataPoToken, client.useWebPoTokens else {
+            guard let pot = streamingPoToken else {
                 return url
             }
             return Self.appendingPoToken(to: url, pot: pot)
@@ -306,6 +352,7 @@ public enum StreamResolver: Sendable {
     public static func validateStream(
         url: String,
         session: URLSession = .shared,
+        range: String = "bytes=0-1023",
         onStreamRejection: (@Sendable () async -> Void)? = nil
     ) async -> Bool {
         guard let url = URL(string: url) else {
@@ -316,7 +363,7 @@ public enum StreamResolver: Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 5
-        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        request.setValue(range, forHTTPHeaderField: "Range")
 
         do {
             let (_, httpResponse) = try await HttpClient.data(for: request, session: session)
@@ -332,5 +379,18 @@ public enum StreamResolver: Sendable {
             SwiftyTubeLog.error("Range validation failed: \(error.localizedDescription)")
             return false
         }
+    }
+
+    /// Range covering the last KiB of a stream longer than about 1 MB, or
+    /// nil for shorter streams. Signed out, googlevideo serves a web-client
+    /// URL past roughly the first MB only when it accepts the GVS PoToken,
+    /// and mpv's open-ended first request (`bytes=0-`) gets 403 otherwise,
+    /// so a `bytes=0-1023` check alone passes URLs that will not play.
+    static func tailRange(of url: String, minimumLength: Int = 1_100_000) -> String? {
+        guard let clen = URLComponents(string: url)?.queryItems?
+            .first(where: { $0.name == "clen" })?.value
+            .flatMap(Int.init),
+            clen > minimumLength else { return nil }
+        return "bytes=\(clen - 1024)-\(clen - 1)"
     }
 }

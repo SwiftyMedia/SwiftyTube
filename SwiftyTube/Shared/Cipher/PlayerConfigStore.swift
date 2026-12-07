@@ -35,7 +35,7 @@ public actor PlayerConfigStore {
         return (try? NSRegularExpression(pattern: ""))!
     }
 
-    /// Bumps on table change; the WebView rebuilds when it advances.
+    /// Bumps on table change; SwiftyJS recompiles the player when it advances.
     private(set) var configEpoch = 0
 
     private var bundledConfigs: [String: PlayerConfig] = [:]
