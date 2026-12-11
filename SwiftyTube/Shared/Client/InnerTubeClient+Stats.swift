@@ -79,10 +79,7 @@ public extension InnerTubeClient {
         playlistId: String? = nil,
         client: YouTubeClient? = nil
     ) async throws {
-        let response = try await playerResponse(
-            videoId: videoId, playlistId: playlistId, client: client,
-            as: PlayerResponse.self
-        )
+        let response = try await statsPlayerResponse(videoId: videoId, playlistId: playlistId, client: client)
         guard let tracking = response.playbackTracking?.videostatsPlaybackUrl?.baseUrl else {
             throw InnerTubeError.decodingFailed
         }
@@ -108,10 +105,7 @@ public extension InnerTubeClient {
         client: YouTubeClient? = nil
     ) async throws {
         let client = client ?? .webRemix
-        let response = try await playerResponse(
-            videoId: videoId, playlistId: playlistId, client: client,
-            as: PlayerResponse.self
-        )
+        let response = try await statsPlayerResponse(videoId: videoId, playlistId: playlistId, client: client)
         guard let tracking = response.playbackTracking?.videostatsWatchtimeUrl?.baseUrl else {
             throw InnerTubeError.decodingFailed
         }
@@ -157,10 +151,7 @@ public extension InnerTubeClient {
         client: YouTubeClient? = nil
     ) async throws {
         let client = client ?? .webRemix
-        let response = try await playerResponse(
-            videoId: videoId, playlistId: playlistId, client: client,
-            as: PlayerResponse.self
-        )
+        let response = try await statsPlayerResponse(videoId: videoId, playlistId: playlistId, client: client)
         let tracking = response.playbackTracking
 
         if let playbackUrl = tracking?.videostatsPlaybackUrl?.baseUrl {
@@ -194,6 +185,30 @@ public extension InnerTubeClient {
                 playlistId: playlistId
             )
         )
+    }
+
+    // Web clients answer UNPLAYABLE, with no tracking URLs, unless /player carries the signatureTimestamp
+    private func statsPlayerResponse(
+        videoId: String,
+        playlistId: String?,
+        client: YouTubeClient?
+    ) async throws -> PlayerResponse {
+        let client = client ?? config.defaultClient
+        let signatureTimestamp = client.useSignatureTimestamp
+            ? try? await PlayerJsFetcher.shared.getSignatureTimestamp()
+            : nil
+        let response = try await playerResponse(
+            videoId: videoId, playlistId: playlistId, client: client,
+            options: PlayerRequestOptions(signatureTimestamp: signatureTimestamp),
+            as: PlayerResponse.self
+        )
+        if response.playbackTracking == nil {
+            let status = response.playabilityStatus
+            SwiftyTubeLog.notice(
+                "No stats URLs for \(videoId): \(status?.status ?? "-") \(status?.reason ?? "")"
+            )
+        }
+        return response
     }
 
     /// Watch pages are ~1 MB of HTML; scan them off the actor.
