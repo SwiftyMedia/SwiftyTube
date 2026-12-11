@@ -24,6 +24,39 @@ public enum FormatSelector: Sendable {
         return audioFormats
     }
 
+    /// Narrows audio formats to one language, skipping Stable volume copies; falls back to the original
+    public static func formats(_ formats: [Format], for preference: AudioTrackPreference) -> [Format] {
+        let plain = formats.filter { $0.isDrc != true }
+        let pool = plain.isEmpty ? formats : plain
+        guard pool.contains(where: { $0.audioTrack != nil }) else { return pool }
+
+        let original = pool.filter { $0.track?.isOriginal == true }
+        let preferred: [Format]
+        switch preference {
+        case .original:
+            preferred = original
+        case .youtubeDefault:
+            preferred = pool.filter { $0.audioTrack?.audioIsDefault == true }
+        case .language(let code):
+            preferred = pool.filter { $0.audioTrack?.matches(language: code) == true }
+        }
+        let chosen = !preferred.isEmpty ? preferred : !original.isEmpty ? original : pool
+        if let track = chosen.first?.audioTrack {
+            SwiftyTubeLog.debug("Audio track \(track.id) for \(preference)")
+        }
+        return chosen
+    }
+
+    /// Every language among these formats, original first, then by name
+    public static func audioTracks(in formats: [Format]) -> [AudioTrack] {
+        var seen = Set<String>()
+        let tracks = formats.compactMap(\.track).filter { seen.insert($0.id).inserted }
+        return tracks.sorted { a, b in
+            if a.isOriginal != b.isOriginal { return a.isOriginal }
+            return (a.displayName ?? a.id).localizedStandardCompare(b.displayName ?? b.id) == .orderedAscending
+        }
+    }
+
     /// Prefers H.264 (avc/mp4) for compatibility, falling back to the full pool.
     public static func h264PreferredPool(_ formats: [Format], kind: String) -> [Format] {
         let h264 = formats.filter {
@@ -36,13 +69,18 @@ public enum FormatSelector: Sendable {
     }
 
     /// Best audio format, optionally restricted to the user's quality tier first.
-    public static func bestAudioFormat(from formats: [Format], preference: AudioQuality = .auto) -> Format? {
+    public static func bestAudioFormat(
+        from formats: [Format],
+        preference: AudioQuality = .auto,
+        track: AudioTrackPreference = .original
+    ) -> Format? {
         guard !formats.isEmpty else {
             SwiftyTubeLog.debug("No formats to select from")
             return nil
         }
 
-        guard var audioFormats = audioBearingFormats(formats) else { return nil }
+        guard let bearing = audioBearingFormats(formats) else { return nil }
+        var audioFormats = Self.formats(bearing, for: track)
 
         if preference != .auto {
             let tier = Self.qualityTier(for: preference)
@@ -98,14 +136,16 @@ public enum FormatSelector: Sendable {
     public static func bestDownloadFormat(
         from formats: [Format],
         downloadQuality: DownloadQuality = .high,
-        standardTargetBitrate: Int = 96_000
+        standardTargetBitrate: Int = 96_000,
+        track: AudioTrackPreference = .original
     ) -> Format? {
         guard !formats.isEmpty else {
             SwiftyTubeLog.debug("No formats to select from (download)")
             return nil
         }
 
-        guard let audioFormats = audioBearingFormats(formats) else { return nil }
+        guard let bearing = audioBearingFormats(formats) else { return nil }
+        let audioFormats = Self.formats(bearing, for: track)
 
         // Prefer formats we can actually fetch (direct URL or cipher).
         let fetchable = audioFormats.filter {

@@ -23,6 +23,8 @@ public struct StreamResolveOptions: Sendable {
     public var videoQuality: VideoQuality
     /// Prefer a video-bearing format when resolving video playback.
     public var preferVideo: Bool
+    /// Language for videos with dubs; the original by default
+    public var audioTrack: AudioTrackPreference
     /// Set by `StreamFallback` while the PoToken is still being minted.
     /// Replaces `streamingDataPoToken` and is awaited only once the stream
     /// URL is known, so the mint overlaps the /player request and cipher.
@@ -36,7 +38,8 @@ public struct StreamResolveOptions: Sendable {
         audioQuality: AudioQuality = .auto,
         downloadQuality: DownloadQuality = .high,
         videoQuality: VideoQuality = .auto,
-        preferVideo: Bool = false
+        preferVideo: Bool = false,
+        audioTrack: AudioTrackPreference = .original
     ) {
         self.poToken = poToken
         self.streamingDataPoToken = streamingDataPoToken
@@ -46,6 +49,7 @@ public struct StreamResolveOptions: Sendable {
         self.downloadQuality = downloadQuality
         self.videoQuality = videoQuality
         self.preferVideo = preferVideo
+        self.audioTrack = audioTrack
     }
 
     public static let `default` = StreamResolveOptions()
@@ -217,13 +221,17 @@ public enum StreamResolver: Sendable {
 
         let selectedFormat: Format
         if let preferred = options.preferredFormat,
-           let fresh = adaptiveFormats.first(where: { $0.itag == preferred.itag }) {
+           let fresh = adaptiveFormats.first(where: {
+               // Every dub shares the itag: match the language too
+               $0.itag == preferred.itag && $0.audioTrack?.id == preferred.audioTrack?.id
+           }) {
             selectedFormat = fresh
             SwiftyTubeLog.debug("Using preferred format itag=\(preferred.itag ?? 0)")
         } else if options.forDownload,
                   let downloadFormat = FormatSelector.bestDownloadFormat(
                       from: allFormats,
-                      downloadQuality: options.downloadQuality
+                      downloadQuality: options.downloadQuality,
+                      track: options.audioTrack
                   ) {
             selectedFormat = downloadFormat
         } else if options.preferVideo,
@@ -235,7 +243,8 @@ public enum StreamResolver: Sendable {
             SwiftyTubeLog.debug("Selecting video-bearing format for playback")
         } else if let best = FormatSelector.bestAudioFormat(
             from: allFormats,
-            preference: options.audioQuality
+            preference: options.audioQuality,
+            track: options.audioTrack
         ) {
             selectedFormat = best
         } else {

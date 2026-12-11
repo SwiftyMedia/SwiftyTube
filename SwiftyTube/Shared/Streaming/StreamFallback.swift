@@ -430,7 +430,8 @@ public enum StreamFallback: Sendable {
                    let videoURL = video.url,
                    let audio = FormatSelector.bestAudioFormat(
                        from: allFormats,
-                       preference: request.options.audioQuality
+                       preference: request.options.audioQuality,
+                       track: request.options.audioTrack
                    ) {
                     do {
                         let audioURL = try await resolveFormatURL(audio, providers: providers)

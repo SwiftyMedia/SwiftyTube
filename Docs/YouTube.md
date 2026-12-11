@@ -504,6 +504,26 @@ half of `.split`: the tallest stream at or below the cap (avc1 first at equal
 height), or the smallest stream when every one is taller. `.auto` (the default)
 takes the highest resolution.
 
+## Audio tracks
+
+A video with dubs lists one copy of each audio format per language, all
+sharing the same itag. The picker keeps the creator's original by default, and
+skips the "Stable volume" (DRC) copy when a plain one exists:
+
+```swift
+request.options.audioTrack = .original        // default
+request.options.audioTrack = .youtubeDefault  // the track YouTube marks default for the viewer
+request.options.audioTrack = .language("es")  // falls back to the original when absent
+
+let tracks = response.audioTracks // [AudioTrack]: original first, then by name
+tracks.first?.kind                // .original / .dubbed / .autoDubbed / .descriptive / .secondary
+```
+
+`Format.track` and `Format.tags` read the track and its `xtags` (acont, lang,
+drc). Today only clients that need SABR or a PoToken list the dubs with
+playable URLs; VISIONOS and ANDROID_VR return the original alone, so in
+practice `.original` is what plays.
+
 ## Live streams
 
 Use `resolveVideoStream` when the video might be live. It says whether it is,

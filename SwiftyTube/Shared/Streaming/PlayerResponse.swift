@@ -191,6 +191,12 @@ public struct Format: Decodable, Sendable {
     public let lastModified: String?
     public let signatureCipher: String?
     public let cipher: String?
+    /// Set on videos with more than one audio language; `track` adds the kind
+    public let audioTrack: AudioTrack?
+    /// A compressed-dynamics copy of the track (YouTube's Stable volume)
+    public let isDrc: Bool?
+    /// Base64url protobuf of YouTube's format tags; read through `tags`
+    public let xtags: String?
 
     public var isAudioOnly: Bool {
         width == nil
