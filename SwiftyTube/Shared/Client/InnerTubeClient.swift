@@ -33,6 +33,10 @@ public actor InnerTubeClient {
     let retiredClients = RetiredClients()
     /// Clients whose stream URLs passed the Range check recently.
     let trustedClients = TrustedClients()
+    /// The same for video URLs, checked apart: a client can serve audio and not video
+    let trustedVideoClients = TrustedClients()
+    /// Asks the no-login clients for a signed-in session that YouTube refuses them for
+    var guestCompanion: InnerTubeClient?
     /// Duration lookups (`resolveDuration`) running and waiting; see
     /// `maxDurationFetches`.
     var durationFetches = 0
@@ -201,6 +205,11 @@ public actor InnerTubeClient {
         as type: T.Type = T.self
     ) async throws -> T {
         let client = client ?? config.defaultClient
+        if !client.loginSupported, let guestCompanion {
+            return try await guestCompanion.playerResponse(
+                videoId: videoId, playlistId: playlistId, client: client, locale: locale, options: options, as: type
+            )
+        }
         let body = makePlayerBody(
             videoId: videoId,
             playlistId: playlistId,
@@ -208,11 +217,36 @@ public actor InnerTubeClient {
             locale: locale ?? config.defaultLocale,
             options: options
         )
-        let data = try await postData(endpoint: "player", body: body, client: client)
+        let data: Data
+        do {
+            data = try await postData(endpoint: "player", body: body, client: client)
+        } catch InnerTubeError.httpError(let status, let errorData)
+            where status == 400 && !client.loginSupported && auth.sapisid != nil
+            && String(bytes: errorData, encoding: .utf8)?.contains("FAILED_PRECONDITION") == true {
+            // Some signed-in sessions get "Precondition check failed" from these clients, which never use the account
+            return try await askingAsGuest(client) { guest in
+                try await guest.playerResponse(
+                    videoId: videoId, playlistId: playlistId, client: client, locale: locale, options: options, as: type
+                )
+            }
+        }
         if data.count > Self.offActorParseThreshold {
             return try await Self.decodeOffActor(data, using: decoder)
         }
         return try Self.decode(data, using: decoder)
+    }
+
+    /// Asks again as a guest, and keeps asking the no-login clients that way once it works
+    private func askingAsGuest<T>(
+        _ client: YouTubeClient,
+        _ request: (InnerTubeClient) async throws -> T
+    ) async throws -> T {
+        SwiftyTubeLog.notice("\(client.clientName) refused this signed-in session; asking as a guest")
+        let guest = InnerTubeClient(config: config)
+        await guest.primeVisitorData()
+        let response = try await request(guest)
+        guestCompanion = guest
+        return response
     }
 
     // MARK: - Core POST

@@ -306,14 +306,16 @@ public enum StreamFallback: Sendable {
     }
 
     /// Tells SwiftyTube the player could not open (or lost) a stream from
-    /// `resolveFirstValid`: drops the cached URL and stops trusting recently
-    /// validated clients, so the next resolve checks its URL again.
+    /// `resolveFirstValid` or `resolveVideoStream`: drops the cached URL and
+    /// stops trusting recently validated clients, so the next resolve checks
+    /// its URL again.
     public static func streamFailed(
         videoId: String,
         using innerTube: InnerTubeClient,
         cache: StreamCache = .shared
     ) async {
         innerTube.trustedClients.removeAll()
+        innerTube.trustedVideoClients.removeAll()
         await cache.remove(videoId: videoId)
     }
 
@@ -416,35 +418,40 @@ public enum StreamFallback: Sendable {
                 let allFormats = (streamingData.formats ?? []) + (streamingData.adaptiveFormats ?? [])
                 let videoQuality = request.options.videoQuality
 
+                var candidate: VideoCandidate?
                 if let muxed = FormatSelector.bestVideoFormat(from: allFormats, preference: videoQuality),
                    let url = muxed.url {
-                    return ResolvedVideoStream(
-                        stream: .muxed(url),
-                        isLive: false,
-                        clientName: clientName,
-                        loudnessDb: response.loudnessDb(of: muxed)
-                    )
-                }
-
-                if let video = FormatSelector.bestVideoOnlyFormat(from: allFormats, preference: videoQuality),
-                   let videoURL = video.url,
-                   let audio = FormatSelector.bestAudioFormat(
-                       from: allFormats,
-                       preference: request.options.audioQuality,
-                       track: request.options.audioTrack
-                   ) {
+                    candidate = VideoCandidate(stream: .muxed(url), videoURL: url, loudnessDb: response.loudnessDb(of: muxed))
+                } else if let video = FormatSelector.bestVideoOnlyFormat(from: allFormats, preference: videoQuality),
+                          let videoURL = video.url,
+                          let audio = FormatSelector.bestAudioFormat(
+                              from: allFormats,
+                              preference: request.options.audioQuality,
+                              track: request.options.audioTrack
+                          ) {
                     do {
                         let audioURL = try await resolveFormatURL(audio, providers: providers)
                         let duration = response.videoDetails?.lengthSeconds.flatMap(Int.init)
-                        return ResolvedVideoStream(
+                        candidate = VideoCandidate(
                             stream: .split(video: videoURL, audio: audioURL, duration: duration),
-                            isLive: false,
-                            clientName: clientName,
+                            videoURL: videoURL,
                             loudnessDb: response.loudnessDb(of: audio)
                         )
                     } catch {
                         lastError = error
                     }
+                }
+
+                if let candidate {
+                    if await videoOpens(candidate.videoURL, from: entry, request: request, using: innerTube) {
+                        return ResolvedVideoStream(
+                            stream: candidate.stream,
+                            isLive: false,
+                            clientName: clientName,
+                            loudnessDb: candidate.loudnessDb
+                        )
+                    }
+                    lastError = StreamError.validationFailed(clientName)
                 }
 
                 if let hlsURL, !hlsURL.isEmpty {
@@ -465,6 +472,35 @@ public enum StreamFallback: Sendable {
         }
 
         throw lastError ?? StreamError.noSuitableFormat
+    }
+
+    /// A stream to play, and the URL that shows whether it opens
+    private struct VideoCandidate {
+        let stream: VideoStream
+        let videoURL: String
+        let loudnessDb: Double?
+    }
+
+    /// The Range check `resolveFirstValid` does, on the video URL: some clients
+    /// (ANDROID_VR) serve audio that opens and video that is refused with a 403
+    private static func videoOpens(
+        _ url: String,
+        from entry: FallbackClient,
+        request: StreamResolveRequest,
+        using innerTube: InnerTubeClient
+    ) async -> Bool {
+        guard request.policy.validateStreams, !entry.skipValidation else { return true }
+        let trusted = innerTube.trustedVideoClients
+        if request.policy.trustRecentlyValidatedClients, trusted.isTrusted(entry.client) {
+            return true
+        }
+        guard await StreamResolver.validateStream(url: url) else {
+            trusted.failed(entry.client)
+            SwiftyTubeLog.debug("\(entry.client.clientName) video URL failed the Range check, trying next")
+            return false
+        }
+        trusted.passed(entry.client)
+        return true
     }
 
     /// Resolves a single format's stream URL, going through the cipher if needed.
