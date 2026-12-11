@@ -10,9 +10,7 @@ import Foundation
 @testable import SwiftyTube
 
 struct LiveYouTubeConfig: Codable, Sendable {
-    /// Raw cookie string exported from a signed-in browser session
-    /// (`document.cookie` on youtube.com, or the full `cookie:` request
-    /// header). Must include SAPISID or __Secure-3PSAPISID.
+    /// A signed-in tab's whole Cookie request header, with SAPISID; `document.cookie` misses the HttpOnly session cookies
     var cookie: String?
 
     /// Podcast to exercise for the subscribe/unsubscribe round trip.
