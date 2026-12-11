@@ -7,8 +7,7 @@
 
 import Foundation
 
-// Comment endpoints: post, vote, edit, report. Returns raw JSON; `CommentsParser`
-// reads the comment and report payloads.
+// Comment endpoints: post, reply, vote, edit, report; returns raw JSON that `CommentsParser` reads
 public extension InnerTubeClient {
     /// Posts a top-level comment. `params` is the server-issued
     /// `createCommentParams` parsed from the comments header's simplebox —
@@ -27,6 +26,21 @@ public extension InnerTubeClient {
             "commentText": text
         ]
         return try await post(endpoint: "comment/create_comment", body: body, client: client, retryPolicy: .singleAttempt)
+    }
+
+    /// Replies via the comment's `createReplyParams`; response holds the new reply or a `showErrorAction`
+    func createCommentReply(
+        params: String,
+        text: String,
+        client: YouTubeClient? = nil,
+        locale: YouTubeLocale? = nil
+    ) async throws -> [String: Any] {
+        let body: [String: Any] = [
+            "context": contextDict(client: client, locale: locale),
+            "createReplyParams": params,
+            "commentText": text
+        ]
+        return try await post(endpoint: "comment/create_comment_reply", body: body, client: client, retryPolicy: .singleAttempt)
     }
 
     /// Votes on a comment (like/unlike/dislike/undislike) by replaying a

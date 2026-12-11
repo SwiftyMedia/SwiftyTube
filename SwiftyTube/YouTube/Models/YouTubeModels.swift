@@ -25,6 +25,8 @@ public struct YouTubeVideo: Sendable, Hashable, Codable {
     /// The row's "Not interested" action. Only recommendations carry one,
     /// and only for a signed-in account.
     public var notInterested: YouTubeFeedback?
+    /// Watched share, 0...100, as YouTube's red bar shows; nil when unstarted or signed out
+    public var watchedPercent: Int?
 
     public init(
         videoId: String,
@@ -40,7 +42,8 @@ public struct YouTubeVideo: Sendable, Hashable, Codable {
         likeCountText: String? = nil,
         isLive: Bool = false,
         isShort: Bool = false,
-        notInterested: YouTubeFeedback? = nil
+        notInterested: YouTubeFeedback? = nil,
+        watchedPercent: Int? = nil
     ) {
         self.videoId = videoId
         self.title = title
@@ -56,6 +59,7 @@ public struct YouTubeVideo: Sendable, Hashable, Codable {
         self.isLive = isLive
         self.isShort = isShort
         self.notInterested = notInterested
+        self.watchedPercent = watchedPercent
     }
 }
 
@@ -304,6 +308,8 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
     public var liveChat: LiveChatSource?
     /// Why a live stream has no chat, as YouTube words it.
     public var chatUnavailableMessage: String?
+    /// "1.2K" from the comments panel; nil when comments are off
+    public var commentCountText: String?
 
     public init(
         video: YouTubeVideo? = nil,
@@ -315,7 +321,8 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
         continuation: String? = nil,
         details: YouTubeVideoDetails? = nil,
         liveChat: LiveChatSource? = nil,
-        chatUnavailableMessage: String? = nil
+        chatUnavailableMessage: String? = nil,
+        commentCountText: String? = nil
     ) {
         self.video = video
         self.related = related
@@ -327,6 +334,7 @@ public struct YouTubeWatch: Sendable, Hashable, Codable {
         self.details = details
         self.liveChat = liveChat
         self.chatUnavailableMessage = chatUnavailableMessage
+        self.commentCountText = commentCountText
     }
 }
 

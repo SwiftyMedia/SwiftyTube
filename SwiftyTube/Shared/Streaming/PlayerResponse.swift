@@ -15,10 +15,64 @@ public struct PlayerResponse: Decodable, Sendable {
     public let videoDetails: VideoDetails?
     public let playbackTracking: PlaybackTracking?
     public let captions: Captions?
+    public let storyboards: StoryboardSpecs?
+    public let playerConfig: PlayerAudioSettings?
 
     /// Simplified status check.
     public var isPlayable: Bool {
         playabilityStatus?.status == "OK"
+    }
+
+    /// Seek preview frames; nil for live streams and very short videos
+    public var storyboard: YouTubeStoryboard? {
+        YouTubeWatchParser.storyboard(from: self)
+    }
+
+    /// How much louder than YouTube's target a stream is, in dB; the format's own figure, else the video's
+    public func loudnessDb(of format: Format?) -> Double? {
+        format?.loudnessDb ?? playerConfig?.audioConfig?.loudnessDb
+    }
+}
+
+/// The audio part of `playerConfig` in a `/player` response
+public struct PlayerAudioSettings: Decodable, Sendable {
+    public let audioConfig: AudioConfig?
+
+    public struct AudioConfig: Decodable, Sendable {
+        /// The video's loudness against YouTube's target, in dB; positive is louder
+        public let loudnessDb: Double?
+    }
+}
+
+/// Where the seek preview spec sits in a `/player` response
+public struct StoryboardSpecs: Decodable, Sendable {
+    public let playerStoryboardSpecRenderer: Renderer?
+
+    public struct Renderer: Decodable, Sendable {
+        public let spec: String?
+    }
+}
+
+// Extras playback doesn't need: a changed shape decodes as nil instead of failing the whole `/player` decode
+extension PlayerAudioSettings {
+    enum CodingKeys: String, CodingKey {
+        case audioConfig
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try? decoder.container(keyedBy: CodingKeys.self)
+        audioConfig = try? container?.decodeIfPresent(AudioConfig.self, forKey: .audioConfig)
+    }
+}
+
+extension StoryboardSpecs {
+    enum CodingKeys: String, CodingKey {
+        case playerStoryboardSpecRenderer
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try? decoder.container(keyedBy: CodingKeys.self)
+        playerStoryboardSpecRenderer = try? container?.decodeIfPresent(Renderer.self, forKey: .playerStoryboardSpecRenderer)
     }
 }
 

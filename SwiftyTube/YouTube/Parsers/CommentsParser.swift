@@ -136,40 +136,6 @@ public enum CommentsParser {
         return CommentRepliesPage(items: items, nextPageToken: nextPageToken)
     }
 
-    // MARK: - Entities
-
-    private struct Entities {
-        var comments: [String: [String: Any]]
-        var toolbarStates: [String: [String: Any]]
-        var toolbarSurfaces: [String: [String: Any]]
-    }
-
-    private static func buildEntities(from json: [String: Any]) -> Entities {
-        let mutations =
-            dictionary(json, "frameworkUpdates", "entityBatchUpdate")?["mutations"] as? [[String: Any]]
-            ?? []
-        var comments: [String: [String: Any]] = [:]
-        var toolbarStates: [String: [String: Any]] = [:]
-        var toolbarSurfaces: [String: [String: Any]] = [:]
-
-        for mutation in mutations {
-            guard let payload = mutation["payload"] as? [String: Any] else { continue }
-            if let comment = payload["commentEntityPayload"] as? [String: Any],
-               let id = dictionary(comment, "properties")?["commentId"] as? String {
-                comments[id] = comment
-            }
-            if let toolbar = payload["engagementToolbarStateEntityPayload"] as? [String: Any] {
-                let key = (toolbar["key"] as? String) ?? (mutation["entityKey"] as? String)
-                if let key { toolbarStates[key] = toolbar }
-            }
-            if let surface = payload["engagementToolbarSurfaceEntityPayload"] as? [String: Any] {
-                let key = (surface["key"] as? String) ?? (mutation["entityKey"] as? String)
-                if let key { toolbarSurfaces[key] = surface }
-            }
-        }
-        return Entities(comments: comments, toolbarStates: toolbarStates, toolbarSurfaces: toolbarSurfaces)
-    }
-
     private static func collectActions(from json: [String: Any]) -> [[String: Any]] {
         let endpoints = json["onResponseReceivedEndpoints"] as? [[String: Any]] ?? []
         var out: [[String: Any]] = []
@@ -215,6 +181,7 @@ public enum CommentsParser {
 
         let surfaceKey = viewModel?["toolbarSurfaceKey"] as? String
         let surface = surfaceKey.flatMap { entities.toolbarSurfaces[$0] }
+        let commentSurface = (viewModel?["commentSurfaceKey"] as? String).flatMap { entities.commentSurfaces[$0] }
 
         return CommentItem(
             id: id,
@@ -235,7 +202,8 @@ public enum CommentsParser {
             undislikeAction: actionToken(in: surface, command: "undislikeCommand"),
             deleteAction: deleteAction(in: surface, entity: entity),
             editParams: editParams(in: surface, entity: entity),
-            reportParams: reportParams(in: surface, entity: entity)
+            reportParams: reportParams(in: surface, entity: entity),
+            image: imageAttachment(in: commentSurface)
         )
     }
 

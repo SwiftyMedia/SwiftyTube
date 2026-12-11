@@ -23,8 +23,22 @@ public enum YouTubeWatchParser: Sendable {
             continuation: relatedContinuation(in: json),
             details: details(in: json),
             liveChat: LiveChatParser.source(inNext: json),
-            chatUnavailableMessage: LiveChatParser.unavailableMessage(inNext: json)
+            chatUnavailableMessage: LiveChatParser.unavailableMessage(inNext: json),
+            commentCountText: commentCountText(in: json)
         )
+    }
+
+    /// "1.2K" from the comments panel's header; nil when comments are off
+    static func commentCountText(in json: [String: Any]) -> String? {
+        for panel in json["engagementPanels"] as? [[String: Any]] ?? [] {
+            guard let section = panel["engagementPanelSectionListRenderer"] as? [String: Any],
+                  section["panelIdentifier"] as? String == "engagement-panel-comments-section" else { continue }
+            return InnerTubeDecode.runsTextTolerant(InnerTubeDecode.value(
+                at: ["header", "engagementPanelTitleHeaderRenderer", "contextualInfo"],
+                in: section
+            ))
+        }
+        return nil
     }
 
     public static func isSubscribed(in json: [String: Any]) -> Bool? {
@@ -99,6 +113,17 @@ public enum YouTubeWatchParser: Sendable {
                 baseURL: track["baseUrl"] as? String
             )
         }
+    }
+
+    /// Seek preview frames from a `/player` response; nil for live streams and videos without them
+    public static func storyboard(in json: [String: Any]) -> YouTubeStoryboard? {
+        InnerTubeDecode.string(at: ["storyboards", "playerStoryboardSpecRenderer", "spec"], in: json)
+            .flatMap(YouTubeStoryboard.init(spec:))
+    }
+
+    /// Typed variant of `storyboard(in:)`, behind `PlayerResponse.storyboard`, so both read the spec in one place
+    static func storyboard(from response: PlayerResponse) -> YouTubeStoryboard? {
+        response.storyboards?.playerStoryboardSpecRenderer?.spec.flatMap(YouTubeStoryboard.init(spec:))
     }
 
     /// Typed variant from a decoded player response.

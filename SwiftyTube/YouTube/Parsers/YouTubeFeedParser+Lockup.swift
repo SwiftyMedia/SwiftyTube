@@ -31,7 +31,8 @@ extension YouTubeFeedParser {
             publishedTimeText: info.published,
             isLive: lockupIsLive(lockup),
             isShort: lockupIsShort(lockup),
-            notInterested: notInterested(inLockup: lockup)
+            notInterested: notInterested(inLockup: lockup),
+            watchedPercent: watchedPercent(in: lockup)
         )
     }
 

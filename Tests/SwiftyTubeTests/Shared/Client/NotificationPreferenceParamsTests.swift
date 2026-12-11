@@ -45,6 +45,13 @@ struct NotificationPreferenceParamsTests {
         #expect(NotificationPreferenceParams.preferenceIndex(inParams: "!!!") == nil)
     }
 
+    @Test("params too short to hold a preference decode to nothing")
+    func shortParams() {
+        #expect(NotificationPreferenceParams.preferenceIndex(inParams: "") == nil)
+        #expect(NotificationPreferenceParams.preferenceIndex(inParams: "EgI=") == nil)
+        #expect(NotificationPreferenceParams.preferenceIndex(inParams: "EgII") == nil)
+    }
+
     @Test("maps proto indices to preferences")
     func protoIndices() {
         #expect(YouTubeNotificationPreference(protoIndex: 1) == .personalized)

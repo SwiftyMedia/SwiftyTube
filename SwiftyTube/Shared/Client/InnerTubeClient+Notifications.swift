@@ -164,7 +164,7 @@ enum NotificationPreferenceParams {
     /// Decodes `Preference.index` from the params blob. Wire layout:
     /// `… 12 02 08 <index> …` (field 2, length-delimited `Preference`).
     static func preferenceIndex(inParams params: String) -> Int? {
-        guard let bytes = decodedBytes(params) else { return nil }
+        guard let bytes = decodedBytes(params), bytes.count >= 4 else { return nil }
         for i in 0..<(bytes.count - 3) {
             if bytes[i] == 0x12, bytes[i + 1] == 0x02,
                bytes[i + 2] == 0x08, bytes[i + 3] >= 1, bytes[i + 3] <= 3 {

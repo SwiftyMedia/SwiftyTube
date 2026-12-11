@@ -122,12 +122,21 @@ public struct ResolvedVideoStream: Sendable {
     /// `hls-bitrate`). nil lets the player choose.
     public var hlsVariantBandwidth: Int?
     public var clientName: String
+    /// Loudness against YouTube's target in dB for `VolumeNormalization`; nil when unknown, e.g. live streams
+    public var loudnessDb: Double?
 
-    public init(stream: VideoStream, isLive: Bool, hlsVariantBandwidth: Int? = nil, clientName: String) {
+    public init(
+        stream: VideoStream,
+        isLive: Bool,
+        hlsVariantBandwidth: Int? = nil,
+        clientName: String,
+        loudnessDb: Double? = nil
+    ) {
         self.stream = stream
         self.isLive = isLive
         self.hlsVariantBandwidth = hlsVariantBandwidth
         self.clientName = clientName
+        self.loudnessDb = loudnessDb
     }
 }
 
@@ -409,7 +418,12 @@ public enum StreamFallback: Sendable {
 
                 if let muxed = FormatSelector.bestVideoFormat(from: allFormats, preference: videoQuality),
                    let url = muxed.url {
-                    return ResolvedVideoStream(stream: .muxed(url), isLive: false, clientName: clientName)
+                    return ResolvedVideoStream(
+                        stream: .muxed(url),
+                        isLive: false,
+                        clientName: clientName,
+                        loudnessDb: response.loudnessDb(of: muxed)
+                    )
                 }
 
                 if let video = FormatSelector.bestVideoOnlyFormat(from: allFormats, preference: videoQuality),
@@ -424,7 +438,8 @@ public enum StreamFallback: Sendable {
                         return ResolvedVideoStream(
                             stream: .split(video: videoURL, audio: audioURL, duration: duration),
                             isLive: false,
-                            clientName: clientName
+                            clientName: clientName,
+                            loudnessDb: response.loudnessDb(of: audio)
                         )
                     } catch {
                         lastError = error
@@ -432,7 +447,12 @@ public enum StreamFallback: Sendable {
                 }
 
                 if let hlsURL, !hlsURL.isEmpty {
-                    return ResolvedVideoStream(stream: .hls(hlsURL), isLive: false, clientName: clientName)
+                    return ResolvedVideoStream(
+                        stream: .hls(hlsURL),
+                        isLive: false,
+                        clientName: clientName,
+                        loudnessDb: response.loudnessDb(of: nil)
+                    )
                 }
             } catch let upcoming as UpcomingLiveStreamError {
                 throw upcoming

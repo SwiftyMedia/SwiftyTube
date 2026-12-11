@@ -22,6 +22,8 @@ public enum YouTubeFeeds: Sendable {
     public static let trending = "FEtrending"
     /// Subscription uploads (signed in).
     public static let subscriptions = "FEsubscriptions"
+    /// Every channel you subscribe to (signed in); rows parse with `YouTubeFeedParser.channels(in:)`
+    public static let subscribedChannels = "FEchannels"
     /// Watch history (signed in).
     public static let history = "FEhistory"
     /// YouTube Music watch history (signed in, `.music` host).
@@ -76,17 +78,34 @@ public enum YouTubeFeeds: Sendable {
         }
     }
 
+    /// The `params` of a channel's Search tab for `browse(browseId:params:query:)`; nil if it has none
+    public static func channelSearchParams(in json: [String: Any]) -> String? {
+        for tabs in tabLists(in: json) {
+            for tab in tabs {
+                if let search = tab["expandableTabRenderer"] as? [String: Any],
+                   let params = InnerTubeDecode.string(at: ["endpoint", "browseEndpoint", "params"], in: search) {
+                    return params
+                }
+            }
+        }
+        return nil
+    }
+
     static func tabRenderers(in json: [String: Any]) -> [[String: Any]] {
-        guard let contents = json["contents"] as? [String: Any] else { return [] }
-        let tabArrays = [
-            (contents["twoColumnBrowseResultsRenderer"] as? [String: Any])?["tabs"],
-            (contents["singleColumnBrowseResultsRenderer"] as? [String: Any])?["tabs"]
-        ]
-        for case let tabs as [[String: Any]] in tabArrays {
+        for tabs in tabLists(in: json) {
             let renderers = tabs.compactMap { $0["tabRenderer"] as? [String: Any] }
             if !renderers.isEmpty { return renderers }
         }
         return []
+    }
+
+    /// A channel page's `tabs` arrays: the two-column (web) layout's, then the single-column one's
+    private static func tabLists(in json: [String: Any]) -> [[[String: Any]]] {
+        guard let contents = json["contents"] as? [String: Any] else { return [] }
+        return [
+            (contents["twoColumnBrowseResultsRenderer"] as? [String: Any])?["tabs"],
+            (contents["singleColumnBrowseResultsRenderer"] as? [String: Any])?["tabs"]
+        ].compactMap { $0 as? [[String: Any]] }
     }
 
     static func tabTitle(_ tab: [String: Any]) -> String? {

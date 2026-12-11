@@ -119,9 +119,11 @@ public actor InnerTubeClient {
 
     // MARK: - Endpoints (raw JSON, app parses)
 
+    /// - Parameter query: Searches within a channel, with its Search tab's `params`
     public func browse(
         browseId: String? = nil,
         params: String? = nil,
+        query: String? = nil,
         continuation: String? = nil,
         formData: [String: Any]? = nil,
         client: YouTubeClient? = nil,
@@ -131,6 +133,7 @@ public actor InnerTubeClient {
         var body: [String: Any] = ["context": contextDict(client: client, locale: locale)]
         if let browseId { body["browseId"] = browseId }
         if let params { body["params"] = params }
+        if let query { body["query"] = query }
         if let continuation { body["continuation"] = continuation }
         if let formData { body["formData"] = formData }
         if let poToken { body["serviceIntegrityDimensions"] = ["poToken": poToken] }

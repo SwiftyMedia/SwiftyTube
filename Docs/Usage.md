@@ -4,7 +4,7 @@ Every snippet assumes `import SwiftyTube`. This is the shared transport and
 infrastructure reference. Surface-specific guides:
 
 - **[YouTube Music](Music.md)** - music home, library, playlists, library sync.
-- **[YouTube](YouTube.md)** - feeds (and signed-out topic pages), search filters, watch/channel parsing (like counts), captions, video playback.
+- **[YouTube](YouTube.md)** - feeds (and signed-out topic pages), search filters, watch/channel parsing (like counts), channel search and posts, hashtag pages, captions, video playback, seek previews, notifications.
 
 ## Client
 
@@ -162,6 +162,31 @@ page.createCommentParams  // needed to post, nil when signed out
 below. All tokens are `nil` for signed-out viewers — YouTube only ships them
 on signed-in payloads.
 
+A channel post's comments live on the post's own page and page with
+`/browse` instead; see [YouTube → Post comments](YouTube.md#post-comments).
+
+### GIFs
+
+A GIF posted under a comment comes as `comment.image`, nil when there's none:
+
+```swift
+if let image = comment.image {   // CommentImage
+    image.url          // the largest source; a GIF is an animated WebP
+    image.width        // 498
+    image.height       // 498
+    image.aspectRatio  // width over height, to size it before it loads
+    image.isAnimated   // a GIF rather than a still picture
+}
+```
+
+The comment's own entity doesn't hold it. YouTube sends it in a separate
+`commentSurfaceEntityPayload` under `frameworkUpdates`, found through the
+view model's `commentSurfaceKey`, as a `commentImageAttachmentViewModel`.
+The parser takes the widest of its sources and adds "https:" to a link
+that starts with "//". `aspectRatio` is YouTube's own figure, else width
+over height when both are known. `isAnimated` comes from the image's
+`imageFormatHint` (`IMAGE_FORMAT_ANIMATED_WEBP`) or an "animated" URL.
+
 ### Sorting
 
 The header hands back one continuation token per sort order; switching sorts
@@ -178,8 +203,7 @@ let sorted = CommentsParser.parseCommentsPage(
 
 ### Replies
 
-Replies are read-only through this API (there is no reply-posting endpoint
-surfaced here). A comment's `replyContinuation` opens its thread:
+A comment's `replyContinuation` opens its thread:
 
 ```swift
 if let replyToken = comment.replyContinuation {
@@ -190,6 +214,30 @@ if let replyToken = comment.replyContinuation {
     replies.nextPageToken  // more replies, same loop
 }
 ```
+
+### Replying
+
+Each comment's reply button carries its server-issued `createReplyParams`.
+They aren't on `CommentItem`, so read them from the same page JSON, keyed by
+comment id:
+
+```swift
+let json = try await tube.next(continuation: token)
+let page = CommentsParser.parseCommentsPage(json)
+let replyParams = CommentsParser.replyParams(in: json) // [commentId: createReplyParams]
+
+if let params = replyParams[comment.id] {
+    let json = try await tube.createCommentReply(params: params, text: "Thanks!")
+    if json["showErrorAction"] != nil {
+        // rejected (rate limit, empty text, …)
+    } else if let reply = CommentsParser.createdReply(in: json) {
+        // the new reply as a CommentItem, ready to show under the comment
+    }
+}
+```
+
+`replyParams(in:)` is empty signed out, where the reply button only asks you
+to sign in.
 
 ### Voting (like / dislike)
 
@@ -445,6 +493,24 @@ started yet, see [YouTube → Live streams](YouTube.md#live-streams).
 
 Report watch progress with the player's `sts`/`lact` tracking URL when the
 surface needs it: `try await tube.registerPlayback(trackingUrl: url, playlistId: pl)`.
+
+## Volume normalization
+
+`loudnessDb` is how much louder than YouTube's target a stream is, in dB.
+YouTube turns louder streams down by the difference and plays quieter ones as
+they are; `VolumeNormalization` does the same:
+
+```swift
+let gain = VolumeNormalization.gainDb(forLoudnessDb: result.loudnessDb)   // 6.2 dB loud → -6.2
+let volume = VolumeNormalization.volume(forLoudnessDb: result.loudnessDb) // the same as a factor, 0.49
+```
+
+The gain is never above 0, and nil loudness gives 0 (full volume).
+`resolveFirstValid` returns it on `PlaybackResult.loudnessDb`, and
+`resolveVideoStream` on `ResolvedVideoStream.loudnessDb` (nil while live).
+Both take the chosen format's own figure, else the video's
+(`playerConfig.audioConfig`); from a typed `/player` response,
+`response.loudnessDb(of: format)`.
 
 ## Durations
 

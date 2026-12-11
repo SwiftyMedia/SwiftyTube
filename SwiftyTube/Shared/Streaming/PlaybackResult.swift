@@ -28,7 +28,7 @@ public struct PlaybackResult: Sendable, Hashable, Codable {
     /// Dimensions of the muxed stream (when present), for a quality picker.
     public let muxedWidth: Int?
     public let muxedHeight: Int?
-    /// Loudness of the selected stream (LUFS) for normalization.
+    /// Loudness of the selected stream against YouTube's target, in dB, for `VolumeNormalization`
     public let loudnessDb: Double?
 
     public init(

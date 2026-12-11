@@ -86,6 +86,11 @@ public enum InnerTubeDecode: Sendable {
         return nil
     }
 
+    /// The largest thumbnail of `{thumbnails: [...]}`, with "https:" on scheme-less "//" links
+    static func thumbnailURLWithScheme(_ value: Any?) -> String? {
+        thumbnailURLTolerant(value as? [String: Any]).map { $0.hasPrefix("//") ? "https:" + $0 : $0 }
+    }
+
     /// One-line diagnostics for unexpected shapes.
     public static func warnOnce(_ message: String) {
         SwiftyTubeLog.notice(message)

@@ -45,6 +45,18 @@ A guest feed can combine these with the related videos of what the person
 has watched (`YouTubeWatchParser.watch(in: try await tube.next(videoId:),
 videoId:).related`), since search and playback work fine without signing in.
 
+### Subscribed channels
+
+`YouTubeFeeds.subscriptions` is the uploads; `YouTubeFeeds.subscribedChannels`
+(`FEchannels`) is the channels themselves, every one the account subscribes
+to. Signed in only:
+
+```swift
+let json = try await tube.browse(browseId: YouTubeFeeds.subscribedChannels)
+let channels = YouTubeFeedParser.channels(in: json) // .channelId, .handle, .subscriberCountText, .thumbnailURL
+let next = YouTubeFeedParser.continuation(in: json) // → tube.browse(continuation:)
+```
+
 ## Search
 
 Filters and sort combine in one `YouTubeSearchOptions`; its `params` is the
@@ -142,11 +154,19 @@ Responses are raw JSON, so `YouTubeFeedParser`, `YouTubeWatchParser` and
 let watch = YouTubeWatchParser.watch(in: try await tube.next(videoId: id), videoId: id)
 // watch.video / .related / .continuation / .chapters / .isSubscribed
 // watch.details / .liveChat / .chatUnavailableMessage
-// watch.transcriptParams / .commentsContinuation
+// watch.transcriptParams / .commentsContinuation / .commentCountText
 
 let page = YouTubeChannelParser.channelPage(in: try await tube.browse(browseId: channelId))
 // page.channel / .bannerURL / .tabs / .videos / .playlists / .continuation
 ```
+
+### Watch progress
+
+`video.watchedPercent` is how much of a video the account has watched, 0
+to 100: the red bar YouTube draws across the thumbnail. Classic rows send it
+as `percentDurationWatched` (`thumbnailOverlayResumePlaybackRenderer`),
+lockups as `startPercent` (`thumbnailOverlayProgressBarViewModel`), and the
+parser reads both. It's nil for videos not started, and always nil signed out.
 
 ### Like count
 
@@ -165,8 +185,12 @@ YouTube doesn't send dislike counts.
 
 `watch.commentsContinuation` is the comments section under the video (its
 page has the comment count and the Top/Newest menu), not the engagement
-panel's second copy. Loading, sorting, replies, voting, posting, editing,
-deleting and reporting are all in [Usage → Comments](Usage.md#comments).
+panel's second copy. Loading, sorting, GIFs, replies, voting, posting,
+editing, deleting and reporting are all in [Usage → Comments](Usage.md#comments).
+
+`watch.commentCountText` is the count from the comments panel's header
+("1.2K"), so a comments button can show it before the comments load. It's
+nil when comments are off.
 
 ### Description, date and hashtags
 
@@ -197,6 +221,26 @@ comes from `attributedDescription`, then the description panel, then legacy
 `description.runs`. Standalone: `YouTubeWatchParser.details(in:)`,
 `linkTarget(from:)` (any tap command → `YouTubeTextLink.Target`) and
 `unwrapRedirect(_:)`.
+
+### Hashtag pages
+
+A hashtag's page is `browse` with `FEhashtag` and the tag's own `params`. A
+hashtag link in a description already carries them
+(`.browse(browseId: YouTubeHashtagParser.browseId, params:)`). For a bare tag,
+such as one from `details.hashtags`, resolve its web link first:
+
+```swift
+let resolved = try await tube.resolveURL("https://www.youtube.com/hashtag/minecraft")
+if let params = YouTubeHashtagParser.browseParams(inResolved: resolved) {
+    let json = try await tube.browse(browseId: YouTubeHashtagParser.browseId, params: params)
+    let page = YouTubeHashtagParser.page(in: json, tag: "minecraft")
+    // page.title "#minecraft" / .statsText "49M videos • 5.8M channels"
+    // page.videos / .continuation → tube.browse(continuation:)
+}
+```
+
+`browseParams(inResolved:)` is nil when YouTube has no page for the tag.
+`tag` only names the page when the response has no header.
 
 ### More related videos
 
@@ -258,6 +302,96 @@ if let tab = page.tabs.first(where: { $0.kind == .shorts }) {
   down are read too.
 - `YouTubeFeedParser.continuation(in:)` prefers the page's own list over the
   header's About panel, which carries a continuation of its own.
+
+### Searching a channel
+
+The magnifying glass on a channel's tab bar is an `expandableTabRenderer`, so
+it isn't in `page.tabs`. Take its `params` from the channel page and send them
+with the query:
+
+```swift
+let json = try await tube.browse(browseId: channelId)
+if let params = YouTubeFeeds.channelSearchParams(in: json) {
+    let results = try await tube.browse(browseId: channelId, params: params, query: "redstone")
+    let videos = YouTubeFeedParser.videos(in: results)
+    let next = YouTubeFeedParser.continuation(in: results) // → tube.browse(continuation:)
+}
+```
+
+`channelSearchParams(in:)` is nil when the channel has no Search tab.
+
+### Posts
+
+A channel's Posts tab loads like any other tab, and `YouTubePostsParser` reads
+it:
+
+```swift
+if let tab = page.tabs.first(where: { $0.kind == .posts }) {
+    let json = try await tube.browse(browseId: channelId, params: tab.params)
+    let posts = YouTubePostsParser.posts(in: json)     // in order, one per post id
+    let next = YouTubeFeedParser.continuation(in: json) // → tube.browse(continuation:)
+}
+```
+
+A `YouTubePost` has `text`, `authorName`, `authorChannelId`,
+`authorAvatarURL`, `publishedTimeText` ("2 days ago"), `likeCountText` and
+`commentCountText` (nil when there are none), and an `attachment`:
+
+| Attachment | Meaning |
+| --- | --- |
+| `.images([String])` | One or more pictures, each at its largest size |
+| `.video(YouTubeVideo)` | A video |
+| `.playlist(YouTubePlaylist)` | A playlist |
+| `.poll(Poll)` | A poll; see Voting below |
+| `.sharedPost(YouTubePost)` | The post a share passes on |
+
+YouTube sends post pictures square-cropped (`…=s1130-c-fcrop64=1,…`); the
+parser drops the crop options, so `.images` are whole. A share is the
+sharer's post, with their text and author, and the original post as its
+`.sharedPost` attachment.
+
+#### Voting
+
+Likes, dislikes and poll votes all replay a token through the comment action
+endpoint. Every token is nil signed out, where the buttons only lead to
+sign-in:
+
+```swift
+// Like, or take a like back:
+if let token = post.actions.token(from: post.voteStatus, to: .like) {
+    let json = try await tube.performCommentAction(action: token)
+}
+
+// Vote in a poll, or take the vote back:
+if case .poll(let poll) = post.attachment, let choice = poll.choices.first,
+   let token = choice.isSelected ? choice.deselectAction : choice.selectAction {
+    let json = try await tube.performCommentAction(action: token)
+}
+```
+
+Check `actionResults` for `STATUS_SUCCEEDED` as with comment votes
+([Usage → Voting](Usage.md#voting-like--dislike)); the response doesn't
+carry the new state, so apply it locally. A poll's `percentageText` ("42%")
+only comes once you've voted. Each choice's `percentageIfSelected` and
+`percentageIfNotSelected` (with `ratioIfSelected` and `ratioIfNotSelected`)
+give its share either way, so the results can show as soon as you vote.
+
+#### Post comments
+
+A post's comments are on its own page, `FEpost_detail` with
+`post.commentsParams`, and page with `/browse` rather than `/next`:
+
+```swift
+let json = try await tube.browse(browseId: "FEpost_detail", params: post.commentsParams!)
+let detail = YouTubePostsParser.posts(in: json).first // the post itself
+if let token = CommentsParser.findInitialCommentsToken(in: json) {
+    let page = CommentsParser.parseCommentsPage(try await tube.browse(continuation: token))
+    // page.nextPageToken → tube.browse(continuation:) as well
+}
+```
+
+Everything else (sorting, replies, voting) works as it does under a video; see
+[Usage → Comments](Usage.md#comments).
 
 ### Watch history
 
@@ -385,6 +519,7 @@ do {
     //   request.options.videoQuality, for players that pick by bitrate
     //   (mpv's hls-bitrate); nil for .auto
     // resolved.clientName — the client that worked
+    // resolved.loudnessDb — for VolumeNormalization; nil while live
 } catch let upcoming as UpcomingLiveStreamError {
     // Scheduled stream or premiere that hasn't started.
     upcoming.reason              // "This live event will begin in 3 hours."
@@ -432,6 +567,37 @@ manifest is fetched once to check it works. Pass `clients:` to try others.
 Throws `UpcomingLiveStreamError` for a stream that hasn't started, else the last
 client's error. As with live streams, load the multivariant playlist itself:
 the variants reference separate audio renditions.
+
+## Seek previews
+
+The frames a seek bar shows while scrubbing come as a storyboard: grids of
+small frames on sprite sheets, at a few sizes. A `/player` response carries
+the spec:
+
+```swift
+let json = try await tube.player(videoId: id, client: .web)
+var board = YouTubeWatchParser.storyboard(in: json) // or playerResponse.storyboard
+if board == nil {
+    board = try await tube.storyboard(videoId: id)  // signed out
+}
+
+if let level = board?.largest,
+   let frame = level.frame(at: 754, duration: 1800) {
+    // crop frame.sheetURL to (frame.x, frame.y, frame.width, frame.height)
+}
+```
+
+Signed out, the WEB response has no storyboard, and VISIONOS sends none
+either, so `tube.storyboard(videoId:)` asks Android VR. Both are nil for
+live streams and very short videos.
+
+`board.levels` lists the sizes smallest first, and `largest` gives the
+sharpest. Each level has `frameWidth`, `frameHeight`, `frameCount`, and
+`columns` × `rows` frames per sheet (`framesPerSheet`, `sheetCount`,
+`sheetURL(_:)`). `frame(at:duration:)` steps by `intervalMilliseconds`, or
+spreads the frames evenly over the video when that's 0, and keeps times
+past either end on the first or last frame. `YouTubeStoryboard(spec:)`
+parses a spec string by itself.
 
 ## Live chat
 
@@ -509,3 +675,91 @@ let batch = try await tube.liveChatReplay(continuation: source.continuation, pla
 // After a seek, reload around the new position:
 let around = try await tube.liveChatReplay(continuation: batch.seekContinuation!, playerOffset: 754)
 ```
+
+## Notifications
+
+The bell's inbox. Signed in only; these calls default to the WEB client. The
+per-channel bell setting is in [Usage → Channel notifications](Usage.md#channel-notifications).
+
+```swift
+let page = YouTubeNotificationsParser.page(in: try await tube.notificationMenu())
+// page.items — [YouTubeNotification], newest first
+// page.continuation — feed back into notificationMenu(continuation:) for older ones
+
+let unseen = YouTubeNotificationsParser.unseenCount(
+    in: try await tube.unseenNotificationCount()
+) // the bell's badge: new since the inbox was last opened
+```
+
+A `YouTubeNotification` has `message` ("Minecraft uploaded: Title"),
+`sentTimeText` ("2 hours ago"), `avatarURL` (who it's from),
+`thumbnailURL` (the video or post it's about), `isRead`, and `target`, what
+tapping it opens:
+
+| Target | Opens |
+| --- | --- |
+| `.video(videoId:startSeconds:)` | A video, from `startSeconds` when it has one |
+| `.short(videoId:)` | A Short |
+| `.browse(browseId:params:)` | A channel (`UC…`), playlist (`VL…`), post (`FEpost_detail`) or other browse page |
+| `.url(String)` | A web link |
+
+Commands wrapped in others (`commandExecutorCommand`) are searched too. When
+there's no target, or one an app has no screen for, `webURL` is the same place
+on youtube.com; resolve it to get a target back:
+
+```swift
+if let url = item.webURL {
+    let target = YouTubeNotificationsParser.target(inResolved: try await tube.resolveURL(url))
+}
+```
+
+`id` is YouTube's `notificationId`. Without one it's built from the message
+and click request, not the relative time, so it doesn't change as the
+notification ages and won't alert twice.
+
+### Marking read
+
+```swift
+if let request = item.clickRequest {
+    _ = try await tube.recordNotificationClick(request)
+}
+```
+
+This replays what youtube.com sends when you click a notification
+(`notification/record_interactions`), so it shows as read there too. The web
+client names the request's field `serializedRecordNotificationInteractionsRequest`;
+if YouTube answers that with a 400, it's sent again as
+`serializedInteractionsRequest`, and the first error is the one thrown.
+
+### System notifications
+
+`banner(for:)` splits a message into a title and body for a system
+notification, with the sender as the title:
+
+```swift
+YouTubeNotificationsParser.banner(for: item)
+// "Minecraft uploaded: Title"    → ("Minecraft", "New video: Title")
+// the same, on a Short           → ("Minecraft", "New Short: Title")
+// "Minecraft posted: “Text…”"    → ("Minecraft", "New post: Text…")
+```
+
+It knows "uploaded", "posted", "is live", "premiering now", "replied" and
+"mentioned you". It reads YouTube's English wording, so it's nil for other
+languages and anything it doesn't recognize; show `message` then.
+
+## Links
+
+`resolveURL` turns any youtube.com link into the call that opens it
+(`navigation/resolve_url`):
+
+```swift
+let json = try await tube.resolveURL("https://www.youtube.com/@minecraft")
+let target = YouTubeNotificationsParser.target(inResolved: json) // .video, .short, .browse or .url
+
+let channelId = try await tube.resolveChannelId("https://www.youtube.com/@minecraft")
+// "UC…"; nil when the link isn't a channel's
+```
+
+`resolveChannelId` suits @handle links, such as the ones in comment text,
+which name the handle but not the channel id. Hashtag links resolve to
+`FEhashtag`; see [Hashtag pages](#hashtag-pages).

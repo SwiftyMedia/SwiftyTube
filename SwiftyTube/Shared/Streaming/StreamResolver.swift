@@ -310,7 +310,7 @@ public enum StreamResolver: Sendable {
             muxedStreamUrl: muxedStreamUrl,
             muxedWidth: muxedFormat?.width,
             muxedHeight: muxedFormat?.height,
-            loudnessDb: selectedFormat.loudnessDb
+            loudnessDb: response.loudnessDb(of: selectedFormat)
         )
         SwiftyTubeLog.debug("musicVideoType=\(musicVideoType ?? "nil")")
 

@@ -253,8 +253,26 @@ let viewCount = InnerTubeDecode.runsTextTolerant(renderer["viewCountText"])
             publishedTimeText: InnerTubeDecode.runsTextTolerant(renderer["publishedTimeText"]),
             isLive: isLive,
             isShort: rendererKey == "reelItemRenderer" || isShort(renderer),
-            notInterested: notInterested(inMenu: renderer["menu"] as? [String: Any])
+            notInterested: notInterested(inMenu: renderer["menu"] as? [String: Any]),
+            watchedPercent: watchedPercent(in: renderer)
         )
+    }
+
+    /// YouTube's red bar: `percentDurationWatched` on older rows, `startPercent` on lockups
+    static func watchedPercent(in renderer: [String: Any]) -> Int? {
+        var percent: Int?
+        walk(renderer) { node, key in
+            guard percent == nil else { return }
+            switch key {
+            case "thumbnailOverlayResumePlaybackRenderer":
+                percent = InnerTubeDecode.intFromStringOrInt(node["percentDurationWatched"])
+            case "thumbnailOverlayProgressBarViewModel":
+                percent = InnerTubeDecode.intFromStringOrInt(node["startPercent"])
+            default:
+                break
+            }
+        }
+        return percent
     }
 
     static func channel(from renderer: [String: Any]) -> YouTubeChannel? {

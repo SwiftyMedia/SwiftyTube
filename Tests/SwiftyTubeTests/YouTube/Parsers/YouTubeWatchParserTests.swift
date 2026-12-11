@@ -238,4 +238,19 @@ struct YouTubeWatchParserTests {
         #expect(video?.title == "Liked Video")
         #expect(video?.likeCountText == nil)
     }
+
+    @Test("comment count comes from the comments panel's header")
+    func commentCount() {
+        let json = jsonObject("""
+        {"engagementPanels": [
+          {"engagementPanelSectionListRenderer": {"panelIdentifier": "engagement-panel-structured-description"}},
+          {"engagementPanelSectionListRenderer": {
+            "panelIdentifier": "engagement-panel-comments-section",
+            "header": {"engagementPanelTitleHeaderRenderer": {"contextualInfo": {"runs": [{"text": "1.2K"}]}}}
+          }}
+        ]}
+        """)
+        #expect(YouTubeWatchParser.watch(in: json, videoId: "abc").commentCountText == "1.2K")
+        #expect(YouTubeWatchParser.commentCountText(in: [:]) == nil)
+    }
 }

@@ -3,6 +3,7 @@
 excluded:
   - build
   - .build
+  - .claude
 disabled_rules:
   - todo
   - identifier_name
