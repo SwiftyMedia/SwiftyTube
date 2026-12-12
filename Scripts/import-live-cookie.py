@@ -63,7 +63,7 @@ ranked = sorted(
     reverse=True,
 )
 if not ranked:
-    sys.exit("No cookies found: on music.youtube.com use Copy all as cURL, with a browse or next request in the list")
+    sys.exit("No cookies found: on music.youtube.com use Copy as cURL, with a browse or next request in the list")
 url, cookie, user = ranked[0]
 missing = [n for n in NEEDED if n not in names(cookie)]
 if missing:

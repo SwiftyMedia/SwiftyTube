@@ -7,7 +7,7 @@
 
 import Foundation
 
-/// The inbox (`notification/get_notification_menu`) and bell count (`notification/get_unseen_count`)
+/// The inbox (`FEnotifications_inbox` browse page) and bell count (`notification/get_unseen_count`)
 public enum YouTubeNotificationsParser: Sendable {
     /// Every notification in the response, in order, and the token for older ones
     public static func page(in json: [String: Any]) -> YouTubeNotificationsPage {
@@ -16,13 +16,20 @@ public enum YouTubeNotificationsParser: Sendable {
         var continuation: String?
         YouTubeFeedParser.walk(json) { renderer, key in
             switch key {
+            case "multiPageMenuNotificationSectionRenderer":
+                // Visited before its items, so each keeps the heading it's under
+                let title = InnerTubeDecode.runsTextTolerant(renderer["notificationSectionTitle"])
+                for entry in renderer["items"] as? [[String: Any]] ?? [] {
+                    guard let child = entry["notificationRenderer"] as? [String: Any],
+                          var item = notification(from: child), seen.insert(item.id).inserted else { continue }
+                    item.section = title
+                    items.append(item)
+                }
             case "notificationRenderer":
                 guard let item = notification(from: renderer), seen.insert(item.id).inserted else { return }
                 items.append(item)
             case "continuationItemRenderer":
                 continuation = InnerTubeDecode.string(
-                    at: ["continuationEndpoint", "getNotificationMenuEndpoint", "ctoken"], in: renderer
-                ) ?? InnerTubeDecode.string(
                     at: ["continuationEndpoint", "continuationCommand", "token"], in: renderer
                 ) ?? continuation
             default:

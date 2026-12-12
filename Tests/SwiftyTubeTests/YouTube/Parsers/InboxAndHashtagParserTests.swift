@@ -19,7 +19,7 @@ private func jsonObject(_ json: String) -> [String: Any] {
 struct YouTubeNotificationsParserTests {
     private let menu = jsonObject(#"""
     {
-      "actions": [ { "openPopupAction": { "popup": { "multiPageMenuRenderer": { "sections": [
+      "onResponseReceivedEndpoints": [ { "openPopupAction": { "popup": { "multiPageMenuRenderer": { "sections": [
         { "multiPageMenuNotificationSectionRenderer": { "items": [
           { "notificationRenderer": {
               "notificationId": "111",
@@ -41,12 +41,41 @@ struct YouTubeNotificationsParserTests {
               "read": true
           }},
           { "continuationItemRenderer": { "continuationEndpoint": {
-              "getNotificationMenuEndpoint": { "ctoken": "NEXT" }
+              "continuationCommand": { "token": "NEXT", "request": "CONTINUATION_REQUEST_TYPE_BROWSE" }
           }}}
         ]}}
       ]}}}}]
     }
     """#)
+
+    @Test("The browse inbox keeps its sections in order, with the browse token")
+    func browseSections() {
+        let inbox = jsonObject(#"""
+        { "onResponseReceivedEndpoints": [ { "openPopupAction": { "popup": { "multiPageMenuRenderer": { "sections": [
+          { "multiPageMenuNotificationSectionRenderer": {
+              "notificationSectionTitle": { "simpleText": "Important" },
+              "items": [
+                { "notificationRenderer": { "notificationId": "1", "shortMessage": { "simpleText": "A uploaded: One" }, "read": false } },
+                { "notificationRenderer": { "notificationId": "2", "shortMessage": { "simpleText": "B uploaded: Two" }, "read": false } }
+              ]
+          }},
+          { "multiPageMenuNotificationSectionRenderer": {
+              "notificationSectionTitle": { "runs": [ { "text": "More notifications" } ] },
+              "items": [
+                { "notificationRenderer": { "notificationId": "3", "shortMessage": { "simpleText": "C is live: Three" }, "read": true } },
+                { "continuationItemRenderer": { "continuationEndpoint": {
+                    "continuationCommand": { "token": "BROWSE_NEXT", "request": "CONTINUATION_REQUEST_TYPE_BROWSE" }
+                }}}
+              ]
+          }}
+        ]}}}}]}
+        """#)
+        let page = YouTubeNotificationsParser.page(in: inbox)
+        #expect(page.items.map(\.id) == ["1", "2", "3"])
+        #expect(page.items.map(\.section) == ["Important", "Important", "More notifications"])
+        #expect(page.items.map(\.isRead) == [false, false, true])
+        #expect(page.continuation == "BROWSE_NEXT")
+    }
 
     @Test("Rows keep their order, text, pictures and target")
     func rows() {
@@ -112,7 +141,7 @@ struct YouTubeNotificationsParserTests {
     func continuationPage() {
         let older = jsonObject(#"""
         {
-          "actions": [ { "appendContinuationItemsAction": { "continuationItems": [
+          "onResponseReceivedEndpoints": [ { "appendContinuationItemsAction": { "continuationItems": [
             { "notificationRenderer": {
                 "notificationId": "333",
                 "shortMessage": { "simpleText": "Lofi Girl is live now: beats to relax" },
@@ -124,7 +153,7 @@ struct YouTubeNotificationsParserTests {
                 "navigationEndpoint": { "reelWatchEndpoint": { "videoId": "s1" } }
             }},
             { "continuationItemRenderer": { "continuationEndpoint": {
-                "getNotificationMenuEndpoint": { "ctoken": "NEXT2" }
+                "continuationCommand": { "token": "NEXT2", "request": "CONTINUATION_REQUEST_TYPE_BROWSE" }
             }}}
           ]}}]
         }
@@ -134,7 +163,7 @@ struct YouTubeNotificationsParserTests {
         #expect(page.items[1].target == .short(videoId: "s1"))
         #expect(page.continuation == "NEXT2")
 
-        let last = jsonObject(#"{ "actions": [ { "appendContinuationItemsAction": { "continuationItems": [] } } ] }"#)
+        let last = jsonObject(#"{ "onResponseReceivedEndpoints": [ { "appendContinuationItemsAction": { "continuationItems": [] } } ] }"#)
         #expect(YouTubeNotificationsParser.page(in: last).items.isEmpty)
         #expect(YouTubeNotificationsParser.page(in: last).continuation == nil)
     }

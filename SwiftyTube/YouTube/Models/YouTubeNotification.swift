@@ -25,6 +25,8 @@ public struct YouTubeNotification: Sendable, Hashable, Identifiable, Codable {
     public var webURL: String?
     /// What YouTube's own click sends; replaying it marks the notification read there too
     public var clickRequest: String?
+    /// The inbox heading it's under, such as "Important" or "More notifications"; nil on later pages, which continue the last
+    public var section: String?
 
     public enum Target: Sendable, Hashable, Codable {
         case video(videoId: String, startSeconds: Int?)
@@ -43,7 +45,8 @@ public struct YouTubeNotification: Sendable, Hashable, Identifiable, Codable {
         isRead: Bool = false,
         target: Target? = nil,
         webURL: String? = nil,
-        clickRequest: String? = nil
+        clickRequest: String? = nil,
+        section: String? = nil
     ) {
         self.id = id
         self.message = message
@@ -54,6 +57,7 @@ public struct YouTubeNotification: Sendable, Hashable, Identifiable, Codable {
         self.target = target
         self.webURL = webURL
         self.clickRequest = clickRequest
+        self.section = section
     }
 }
 

@@ -9,7 +9,7 @@ import Foundation
 
 // The bell: inbox, unread count, read marks; needs a signed-in WEB client, parsed by `YouTubeNotificationsParser`
 public extension InnerTubeClient {
-    /// The inbox, newest first. Pass a page's `continuation` for older ones
+    /// The inbox as youtube.com's bell loads it, the `FEnotifications_inbox` browse page. Pass a page's `continuation` for older ones
     func notificationMenu(
         continuation: String? = nil,
         client: YouTubeClient? = nil,
@@ -18,11 +18,11 @@ public extension InnerTubeClient {
         let client = client ?? .web
         var body: [String: Any] = ["context": contextDict(client: client, locale: locale)]
         if let continuation {
-            body["ctoken"] = continuation
+            body["continuation"] = continuation
         } else {
-            body["notificationsMenuRequestType"] = "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX"
+            body["browseId"] = "FEnotifications_inbox"
         }
-        return try await post(endpoint: "notification/get_notification_menu", body: body, client: client)
+        return try await post(endpoint: "browse", body: body, client: client)
     }
 
     /// How many notifications are new since the inbox was last opened
