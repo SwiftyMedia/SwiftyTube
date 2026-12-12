@@ -54,7 +54,6 @@ UI, databases, settings, Keychain service names, playback. Transport returns raw
 
 Bundled with the package (`SwiftyTube/Resources/`, resolved via `Bundle.module`):
 
-- `player_configs.json` - offline cipher configs
 - `po_token.html` - PoToken minter page
 
 Apps that already embed their own copies keep working — those are checked as a fallback.

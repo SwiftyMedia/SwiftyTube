@@ -7,8 +7,8 @@
 
 import Foundation
 
-/// Known player hashes → cipher info. Bundled JSON by default, overlaid by
-/// Swiphie's remote registry so rotations self-heal. Entries are regex-locked
+/// Known player hashes → cipher info from Swiphie's remote registry, cached on device, so rotations self-heal;
+/// an app may embed its own player_configs.json to start from. Entries are regex-locked
 /// (sig = name(i,i,INPUT), nClass = identifier) since they run as JS.
 public actor PlayerConfigStore {
     public static let shared = PlayerConfigStore()
@@ -290,8 +290,8 @@ public actor PlayerConfigStore {
     private var metaCacheURL: URL? { storeDir?.appendingPathComponent("configs_remote.meta") }
 
     private func loadBundled() -> [String: PlayerConfig]? {
-        // Packaged resources first, then an app-embedded copy.
-        for candidate in [Bundle.module, bundle, Bundle(for: PlayerConfigStore.self)] {
+        // Only an app-embedded copy: the package ships none, the remote registry is the source
+        for candidate in [bundle, Bundle(for: PlayerConfigStore.self)] {
             if let url = candidate.url(forResource: "player_configs", withExtension: "json"),
                let data = try? Data(contentsOf: url),
                let text = String(data: data, encoding: .utf8) {
