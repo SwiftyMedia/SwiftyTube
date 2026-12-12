@@ -39,6 +39,8 @@ public enum FormatSelector: Sendable {
             preferred = pool.filter { $0.audioTrack?.audioIsDefault == true }
         case .language(let code):
             preferred = pool.filter { $0.audioTrack?.matches(language: code) == true }
+        case .track(let id):
+            preferred = pool.filter { $0.audioTrack?.id == id }
         }
         let chosen = !preferred.isEmpty ? preferred : !original.isEmpty ? original : pool
         if let track = chosen.first?.audioTrack {

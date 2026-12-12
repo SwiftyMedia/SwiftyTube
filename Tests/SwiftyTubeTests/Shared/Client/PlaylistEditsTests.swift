@@ -30,7 +30,15 @@ struct PlaylistEditsTests {
 
         let rename = PlaylistEditAction.renamePlaylist(name: "Gym").dictionary
         #expect(rename["action"] as? String == "ACTION_SET_PLAYLIST_NAME")
-        #expect(rename["name"] as? String == "Gym")
+        #expect(rename["playlistName"] as? String == "Gym")
+
+        let describe = PlaylistEditAction.setDescription("Lifting").dictionary
+        #expect(describe["action"] as? String == "ACTION_SET_PLAYLIST_DESCRIPTION")
+        #expect(describe["playlistDescription"] as? String == "Lifting")
+
+        let privacy = PlaylistEditAction.setPrivacy(.unlisted).dictionary
+        #expect(privacy["action"] as? String == "ACTION_SET_PLAYLIST_PRIVACY")
+        #expect(privacy["playlistPrivacy"] as? String == "UNLISTED")
 
         let all = PlaylistEditAction.dictionaries([.addVideo(videoId: "v"), .removeVideo(setVideoId: "s")])
         #expect(all.count == 2)

@@ -17,17 +17,22 @@ public extension InnerTubeClient {
         let sapisid = await store.sapisid()
         let visitorData = await store.visitorData()
         let dataSyncId = await store.dataSyncId()
+        let authUserIndex = await store.authUserIndex()
+        let pageId = await store.pageId()
         SwiftyTubeLog.debug(
             "[Auth] loadState: cookies=\(cookies.count)"
                 + " sapisid=\(sapisid != nil ? "yes" : "no")"
                 + " visitorData=\(visitorData != nil ? "yes" : "no")"
                 + " dataSyncId=\(dataSyncId != nil ? "yes" : "no")"
+                + " brandChannel=\(pageId != nil ? "yes" : "no")"
         )
         auth = AuthState(
             cookies: cookies,
             sapisid: sapisid,
             visitorData: visitorData,
-            dataSyncId: dataSyncId
+            dataSyncId: dataSyncId,
+            authUserIndex: authUserIndex,
+            pageId: pageId
         )
     }
 

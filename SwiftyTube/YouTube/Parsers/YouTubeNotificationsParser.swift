@@ -63,6 +63,7 @@ public enum YouTubeNotificationsParser: Sendable {
         let id = (renderer["notificationId"] as? String)
             ?? InnerTubeDecode.intFromStringOrInt(renderer["notificationId"]).map(String.init)
             ?? [message, click].compactMap { $0 }.joined(separator: "|")
+        let menu = menuActions(in: renderer["contextualMenu"] as? [String: Any] ?? [:])
         return YouTubeNotification(
             id: id,
             message: message,
@@ -72,8 +73,34 @@ public enum YouTubeNotificationsParser: Sendable {
             isRead: renderer["read"] as? Bool ?? false,
             target: endpoint.flatMap { target(in: $0) },
             webURL: endpoint.flatMap { webURL(in: $0) },
-            clickRequest: click
+            clickRequest: click,
+            hideRequest: menu.hide,
+            optOuts: menu.optOuts.isEmpty ? nil : menu.optOuts
         )
+    }
+
+    /// The row's ⋮ menu: the request that hides it, and each "Turn off all from …"
+    static func menuActions(in menu: [String: Any]) -> (hide: String?, optOuts: [YouTubeNotification.OptOut]) {
+        var hide: String?
+        var optOuts: [YouTubeNotification.OptOut] = []
+        for item in InnerTubeDecode.array(at: ["menuRenderer", "items"], in: menu) ?? [] {
+            guard let service = item["menuServiceItemRenderer"] as? [String: Any],
+                  let endpoint = service["serviceEndpoint"] as? [String: Any] else { continue }
+            if let optOut = endpoint["notificationOptOutEndpoint"] as? [String: Any],
+               let serialized = optOut["serializedOptOut"] as? String, !serialized.isEmpty {
+                let title = InnerTubeDecode.runsTextTolerant(optOut["optOutText"])
+                    ?? InnerTubeDecode.runsTextTolerant(service["text"]) ?? "Turn off notifications"
+                optOuts.append(.init(
+                    title: title,
+                    serializedOptOut: serialized,
+                    recordRequest: optOut["serializedRecordInteractionsRequest"] as? String
+                ))
+            } else if let record = endpoint["recordNotificationInteractionsEndpoint"] as? [String: Any],
+                      (record["actions"] as? [[String: Any]])?.contains(where: { $0["hideEnclosingAction"] != nil }) == true {
+                hide = clickRequest(in: endpoint)
+            }
+        }
+        return (hide, optOuts)
     }
 
     /// The `serializedInteractionsRequest` of a `recordClickEndpoint`'s `recordNotificationInteractionsEndpoint`

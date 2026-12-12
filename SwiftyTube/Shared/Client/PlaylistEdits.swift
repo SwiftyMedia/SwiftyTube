@@ -12,6 +12,8 @@ public enum PlaylistEditAction: Sendable {
     case addVideo(videoId: String, setVideoId: String? = nil)
     case removeVideo(setVideoId: String)
     case renamePlaylist(name: String)
+    case setDescription(String)
+    case setPrivacy(YouTubePlaylistPrivacy)
     /// Move a song so it sits directly after `predecessorSetVideoId`.
     /// Pass nil to move it to the top of the playlist.
     case moveVideoAfter(setVideoId: String, predecessorSetVideoId: String? = nil)
@@ -38,7 +40,17 @@ public enum PlaylistEditAction: Sendable {
         case .renamePlaylist(let name):
             return [
                 "action": "ACTION_SET_PLAYLIST_NAME",
-                "name": name
+                "playlistName": name
+            ]
+        case .setDescription(let description):
+            return [
+                "action": "ACTION_SET_PLAYLIST_DESCRIPTION",
+                "playlistDescription": description
+            ]
+        case .setPrivacy(let privacy):
+            return [
+                "action": "ACTION_SET_PLAYLIST_PRIVACY",
+                "playlistPrivacy": privacy.rawValue
             ]
         case .moveVideoAfter(let setVideoId, let predecessor):
             var action: [String: Any] = [

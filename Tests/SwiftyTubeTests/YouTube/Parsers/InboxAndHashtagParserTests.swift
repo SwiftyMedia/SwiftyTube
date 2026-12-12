@@ -104,6 +104,33 @@ struct YouTubeNotificationsParserTests {
         #expect(try JSONDecoder().decode([YouTubeNotification].self, from: saved) == page.items)
     }
 
+    @Test("The row menu's hide request and opt-outs, which older saved copies lack")
+    func menuActions() throws {
+        let item = """
+        { "notificationRenderer": { "notificationId": "9", "shortMessage": { "simpleText": "A uploaded: One" },
+          "contextualMenu": { "menuRenderer": { "items": [
+            { "menuServiceItemRenderer": { "text": { "runs": [ { "text": "Hide this notification" } ] },
+              "serviceEndpoint": { "recordNotificationInteractionsEndpoint": {
+                "serializedInteractionsRequest": "HIDE9", "actions": [ { "hideEnclosingAction": { "notificationId": "9" } } ] } } } },
+            { "menuServiceItemRenderer": { "text": { "runs": [ { "text": "Turn off all from A" } ] },
+              "serviceEndpoint": { "notificationOptOutEndpoint": {
+                "optOutText": { "runs": [ { "text": "Turn off all from " }, { "text": "A" } ] },
+                "serializedOptOut": "OPTA", "serializedRecordInteractionsRequest": "RECA" } } } }
+          ] } } } }
+        """
+        let json = try JSONSerialization.jsonObject(with: Data(item.utf8)) as? [String: Any]
+        let renderer = try #require(json?["notificationRenderer"] as? [String: Any])
+        let notification = try #require(YouTubeNotificationsParser.notification(from: renderer))
+        #expect(notification.hideRequest == "HIDE9")
+        #expect(notification.optOuts == [.init(title: "Turn off all from A", serializedOptOut: "OPTA", recordRequest: "RECA")])
+
+        // A copy saved before these existed still reads back
+        let old = #"[{"id":"1","message":"m","isRead":false}]"#
+        let restored = try JSONDecoder().decode([YouTubeNotification].self, from: Data(old.utf8))
+        #expect(restored.first?.hideRequest == nil)
+        #expect(restored.first?.optOuts == nil)
+    }
+
     @Test("Banners separate who it's from and what happened")
     func banners() {
         func banner(_ message: String, _ target: YouTubeNotification.Target? = nil) -> [String]? {

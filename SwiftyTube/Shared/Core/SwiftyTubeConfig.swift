@@ -14,19 +14,23 @@ public struct SwiftyTubeConfig: Sendable {
     public var defaultLocale: YouTubeLocale
     public var timeoutSeconds: TimeInterval
     public var acceptLanguage: String
+    /// Sent in each request's context; signed-in WEB browse of a podcast playlist answers 400 without it
+    public var timeZone: TimeZone
 
     public init(
         service: YouTubeService,
         defaultClient: YouTubeClient,
         defaultLocale: YouTubeLocale = .default,
         timeoutSeconds: TimeInterval = 30,
-        acceptLanguage: String = "en-US,en;q=0.9"
+        acceptLanguage: String = "en-US,en;q=0.9",
+        timeZone: TimeZone = .current
     ) {
         self.service = service
         self.defaultClient = defaultClient
         self.defaultLocale = defaultLocale
         self.timeoutSeconds = timeoutSeconds
         self.acceptLanguage = acceptLanguage
+        self.timeZone = timeZone
     }
 
     /// YouTube Music host + WEB_REMIX.

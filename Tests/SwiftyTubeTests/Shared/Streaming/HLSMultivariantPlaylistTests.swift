@@ -53,4 +53,44 @@ struct HLSMultivariantPlaylistTests {
         let attrs = HLSMultivariantPlaylist.attributes(#"BANDWIDTH=1,CODECS="a,b",AUDIO="x""#[...])
         #expect(attrs == ["BANDWIDTH": "1", "CODECS": "a,b", "AUDIO": "x"])
     }
+
+    @Test("Cuts the playlist to one variant and its audio, with absolute URIs")
+    func singleVariant() throws {
+        let multivariant = """
+        #EXTM3U
+        #EXT-X-INDEPENDENT-SEGMENTS
+        #EXT-X-MEDIA:URI="audio233.m3u8",TYPE=AUDIO,GROUP-ID="233",NAME="Default",DEFAULT=YES
+        #EXT-X-MEDIA:URI="audio234.m3u8",TYPE=AUDIO,GROUP-ID="234",NAME="Default",DEFAULT=YES
+        #EXT-X-STREAM-INF:BANDWIDTH=546239,CODECS="avc1.4D4015,mp4a.40.5",RESOLUTION=426x240,AUDIO="233"
+        240.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=1209862,CODECS="avc1.4D401E,mp4a.40.2",RESOLUTION=640x360,AUDIO="234"
+        https://other/360.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=2969452,CODECS="avc1.4D401F,mp4a.40.2",RESOLUTION=1280x720,AUDIO="234"
+        720.m3u8
+        """
+        let base = try #require(URL(string: "https://m/hls/master.m3u8"))
+
+        let trimmed = HLSMultivariantPlaylist.singleVariant(of: multivariant, baseURL: base, bandwidth: 1_209_862)
+        #expect(trimmed == """
+        #EXTM3U
+        #EXT-X-INDEPENDENT-SEGMENTS
+        #EXT-X-MEDIA:URI="https://m/hls/audio234.m3u8",TYPE=AUDIO,GROUP-ID="234",NAME="Default",DEFAULT=YES
+        #EXT-X-STREAM-INF:BANDWIDTH=1209862,CODECS="avc1.4D401E,mp4a.40.2",RESOLUTION=640x360,AUDIO="234"
+        https://other/360.m3u8
+
+        """)
+        #expect(HLSMultivariantPlaylist.variants(in: trimmed ?? "").map(\.height) == [360])
+
+        // No bandwidth plays the best; one under every variant plays the smallest
+        let best = HLSMultivariantPlaylist.singleVariant(of: multivariant, baseURL: base, bandwidth: nil) ?? ""
+        #expect(HLSMultivariantPlaylist.variants(in: best).map(\.uri) == ["https://m/hls/720.m3u8"])
+        let smallest = HLSMultivariantPlaylist.singleVariant(of: multivariant, baseURL: base, bandwidth: 1) ?? ""
+        #expect(HLSMultivariantPlaylist.variants(in: smallest).map(\.height) == [240])
+        #expect(smallest.contains("audio233.m3u8") && !smallest.contains("audio234.m3u8"))
+        // Between two variants, the one under the rate
+        let under = HLSMultivariantPlaylist.singleVariant(of: multivariant, baseURL: base, bandwidth: 2_000_000) ?? ""
+        #expect(HLSMultivariantPlaylist.variants(in: under).map(\.height) == [360])
+
+        #expect(HLSMultivariantPlaylist.singleVariant(of: "#EXTM3U\n", baseURL: base, bandwidth: nil) == nil)
+    }
 }

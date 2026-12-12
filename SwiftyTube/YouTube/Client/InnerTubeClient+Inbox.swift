@@ -35,7 +35,22 @@ public extension InnerTubeClient {
         return try await post(endpoint: "notification/get_unseen_count", body: body, client: client)
     }
 
-    /// Marks a notification read on YouTube by replaying its `clickRequest`, as youtube.com does on a click
+    /// "Turn off all from …" in a notification's menu: stops that channel's (or that kind of) notifications
+    func optOutOfNotifications(
+        _ optOut: YouTubeNotification.OptOut,
+        client: YouTubeClient? = nil,
+        locale: YouTubeLocale? = nil
+    ) async throws -> [String: Any] {
+        let client = client ?? .web
+        var body: [String: Any] = [
+            "context": contextDict(client: client, locale: locale),
+            "serializedOptOut": optOut.serializedOptOut
+        ]
+        if let record = optOut.recordRequest { body["serializedRecordInteractionsRequest"] = record }
+        return try await post(endpoint: "notification/opt_out", body: body, client: client, retryPolicy: .singleAttempt)
+    }
+
+    /// Replays a notification's `clickRequest` (marks it read) or `hideRequest` (hides it), as youtube.com does
     func recordNotificationClick(
         _ request: String,
         client: YouTubeClient? = nil,

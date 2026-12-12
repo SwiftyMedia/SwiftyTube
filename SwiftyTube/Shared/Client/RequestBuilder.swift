@@ -37,6 +37,7 @@ enum RequestBuilder: Sendable {
             // authenticated InnerTube requests. Must match the account the
             // cookies belong to in multi-login profiles, else mutations 401.
             request.setValue("\(auth.authUserIndex ?? 0)", forHTTPHeaderField: "X-Goog-AuthUser")
+            if let pageId = auth.pageId { request.setValue(pageId, forHTTPHeaderField: "X-Goog-PageId") }
             request.setValue("true", forHTTPHeaderField: "X-Youtube-Bootstrap-Logged-In")
             if !auth.cookies.isEmpty {
                 let cookieString = auth.cookies
@@ -112,6 +113,7 @@ enum RequestBuilder: Sendable {
 
         if client.loginSupported {
             request.setValue("\(auth.authUserIndex ?? 0)", forHTTPHeaderField: "X-Goog-AuthUser")
+            if let pageId = auth.pageId { request.setValue(pageId, forHTTPHeaderField: "X-Goog-PageId") }
             if !auth.cookies.isEmpty {
                 let cookieString = auth.cookies
                     .map { "\($0.key)=\($0.value)" }
@@ -291,6 +293,7 @@ enum RequestBuilder: Sendable {
         )
         if client.loginSupported, !auth.cookies.isEmpty {
             request.setValue("\(auth.authUserIndex ?? 0)", forHTTPHeaderField: "x-goog-authuser")
+            if let pageId = auth.pageId { request.setValue(pageId, forHTTPHeaderField: "x-goog-pageid") }
             request.setValue(
                 auth.cookies.map { "\($0.key)=\($0.value)" }.joined(separator: "; "),
                 forHTTPHeaderField: "Cookie"

@@ -457,7 +457,10 @@ public actor InnerTubeClient {
             "clientName": client.clientName,
             "clientVersion": client.clientVersion,
             "gl": locale.gl,
-            "hl": locale.hl
+            "hl": locale.hl,
+            // youtube.com always sends these; signed-in WEB browse of a podcast playlist 400s without them
+            "timeZone": config.timeZone.identifier,
+            "utcOffsetMinutes": config.timeZone.secondsFromGMT() / 60
         ]
         if let visitorData = auth.visitorData {
             clientDict["visitorData"] = visitorData
@@ -485,7 +488,10 @@ public actor InnerTubeClient {
         // DATASYNC_ID is only needed for explicit delegated/channel sessions.
         // Sending it for the normal signed-in account makes WEB browse and
         // account_menu return a generic backend 500.
-        context["user"] = ["lockedSafetyMode": false]
+        var user: [String: Any] = ["lockedSafetyMode": false]
+        // A brand channel acts through its page id, as youtube.com's delegated sessions do
+        if client.loginSupported, let pageId = auth.pageId { user["onBehalfOfUser"] = pageId }
+        context["user"] = user
         return context
     }
 }

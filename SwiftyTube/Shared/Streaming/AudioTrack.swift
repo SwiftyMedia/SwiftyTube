@@ -68,6 +68,8 @@ public enum AudioTrackPreference: Sendable, Hashable {
     case youtubeDefault
     /// A language code such as `es`; the original when the video lacks it
     case language(String)
+    /// One track by its id, such as `es.3`; the original when the video lacks it
+    case track(String)
 }
 
 public extension Format {
@@ -94,6 +96,18 @@ public extension PlayerResponse {
     /// Every language this video's audio comes in, original first; empty for single-language videos
     var audioTracks: [AudioTrack] {
         FormatSelector.audioTracks(in: streamingData?.adaptiveFormats ?? [])
+    }
+}
+
+public extension FormatSelector {
+    /// Every language in a raw `/player` response, original first; empty for single-language videos
+    static func audioTracks(inPlayer json: [String: Any]) -> [AudioTrack] {
+        let raw = (json["streamingData"] as? [String: Any])?["adaptiveFormats"] as? [[String: Any]] ?? []
+        let formats = raw.filter { $0["audioTrack"] != nil }.compactMap { format -> Format? in
+            guard let data = try? JSONSerialization.data(withJSONObject: format) else { return nil }
+            return try? JSONDecoder().decode(Format.self, from: data)
+        }
+        return audioTracks(in: formats)
     }
 }
 

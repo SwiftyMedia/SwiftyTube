@@ -18,19 +18,23 @@ public struct AuthState: Sendable, Hashable, Codable {
     /// reject the request with 401 UNAUTHENTICATED when the index doesn't
     /// match the account the cookies belong to.
     public var authUserIndex: Int?
+    /// A brand channel's page id, sent as `X-Goog-PageId` and `onBehalfOfUser`; nil acts as the account's own channel
+    public var pageId: String?
 
     public init(
         cookies: [String: String] = [:],
         sapisid: String? = nil,
         visitorData: String? = nil,
         dataSyncId: String? = nil,
-        authUserIndex: Int? = nil
+        authUserIndex: Int? = nil,
+        pageId: String? = nil
     ) {
         self.cookies = cookies
         self.sapisid = sapisid
         self.visitorData = visitorData
         self.dataSyncId = dataSyncId
         self.authUserIndex = authUserIndex
+        self.pageId = pageId
     }
 
     public static let guest = AuthState()

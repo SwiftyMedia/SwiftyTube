@@ -77,6 +77,27 @@ struct AudioTrackTests {
         #expect(FormatSelector.bestAudioFormat(from: formats, track: .language("fr"))?.audioTrack?.id == "en.4")
     }
 
+    @Test("A chosen track plays by id, else the original")
+    func trackById() {
+        let formats = [original, spanish]
+        #expect(FormatSelector.bestAudioFormat(from: formats, track: .track("es.3"))?.audioTrack?.id == "es.3")
+        #expect(FormatSelector.bestAudioFormat(from: formats, track: .track("de.3"))?.audioTrack?.id == "en.4")
+    }
+
+    @Test("The track list reads from a raw player response")
+    func tracksFromPlayerJSON() throws {
+        let json = """
+        {"streamingData":{"adaptiveFormats":[
+        {"itag":251,"url":"https://x/a","mimeType":"audio/webm; codecs=\\"opus\\"",
+        "audioTrack":{"id":"es.3","displayName":"Spanish"},"xtags":"\(Tags.dubbedSpanish)"},
+        {"itag":140,"url":"https://x/b","mimeType":"audio/mp4","audioTrack":{"id":"en.4","displayName":"English original"},"xtags":"\(Tags.original)"},
+        {"itag":137,"url":"https://x/c","mimeType":"video/mp4"}]}}
+        """
+        let player = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        #expect(FormatSelector.audioTracks(inPlayer: player).map(\.id) == ["en.4", "es.3"])
+        #expect(FormatSelector.audioTracks(inPlayer: [:]).isEmpty)
+    }
+
     @Test("YouTube's default follows audioIsDefault, even when it's a dub")
     func youtubeDefault() {
         let defaultDub = audioFormat(id: "es.3", name: "Spanish", isDefault: true, xtags: Tags.autoDubbedSpanish)

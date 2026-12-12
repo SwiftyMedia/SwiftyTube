@@ -27,6 +27,24 @@ public struct YouTubeNotification: Sendable, Hashable, Identifiable, Codable {
     public var clickRequest: String?
     /// The inbox heading it's under, such as "Important" or "More notifications"; nil on later pages, which continue the last
     public var section: String?
+    /// What the row menu's "Hide this notification" sends; `recordNotificationClick` replays it
+    public var hideRequest: String?
+    /// The row menu's "Turn off all from …" choices
+    public var optOuts: [OptOut]?
+
+    /// One "Turn off all from …" choice; `optOutOfNotifications` sends it
+    public struct OptOut: Sendable, Hashable, Codable {
+        /// "Turn off all from Channel", "Turn off all recommendation notifications"
+        public var title: String
+        public var serializedOptOut: String
+        public var recordRequest: String?
+
+        public init(title: String, serializedOptOut: String, recordRequest: String? = nil) {
+            self.title = title
+            self.serializedOptOut = serializedOptOut
+            self.recordRequest = recordRequest
+        }
+    }
 
     public enum Target: Sendable, Hashable, Codable {
         case video(videoId: String, startSeconds: Int?)
@@ -46,7 +64,9 @@ public struct YouTubeNotification: Sendable, Hashable, Identifiable, Codable {
         target: Target? = nil,
         webURL: String? = nil,
         clickRequest: String? = nil,
-        section: String? = nil
+        section: String? = nil,
+        hideRequest: String? = nil,
+        optOuts: [OptOut]? = nil
     ) {
         self.id = id
         self.message = message
@@ -58,6 +78,8 @@ public struct YouTubeNotification: Sendable, Hashable, Identifiable, Codable {
         self.webURL = webURL
         self.clickRequest = clickRequest
         self.section = section
+        self.hideRequest = hideRequest
+        self.optOuts = optOuts
     }
 }
 
