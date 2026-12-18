@@ -44,6 +44,11 @@ public enum ClientFallbackChain: Sendable {
 
     /// Same order for downloads (validation stays on).
     public static var forDownload: [FallbackClient] { preferred }
+
+    /// Uploaded tracks only play for their signed-in owner through the web client
+    public static var uploads: [FallbackClient] {
+        [FallbackClient(client: .webRemix, skipValidation: true)]
+    }
 }
 
 extension Array where Element == FallbackClient {
