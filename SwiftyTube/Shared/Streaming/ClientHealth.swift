@@ -17,6 +17,8 @@ enum UnplayableKind: Equatable {
     /// YouTube no longer serves this client version at all ("YouTube is no
     /// longer supported in this application or device").
     case clientRetired
+    /// "Sign in to confirm you're not a bot": YouTube distrusts this guest id or network.
+    case botCheck
     case other
 
     init(reason: String) {
@@ -25,6 +27,8 @@ enum UnplayableKind: Equatable {
             self = .rateLimited
         } else if text.contains("no longer supported in this application") {
             self = .clientRetired
+        } else if text.contains("not a bot") {
+            self = .botCheck
         } else {
             self = .other
         }
@@ -204,7 +208,7 @@ struct ChainProgress {
             rateLimited = true
         case .clientRetired:
             retired.insert(client)
-        case .other:
+        case .botCheck, .other:
             break
         }
     }

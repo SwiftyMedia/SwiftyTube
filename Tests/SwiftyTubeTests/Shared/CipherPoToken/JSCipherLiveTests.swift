@@ -68,12 +68,12 @@ struct JSCipherLiveTests {
                 let start = clock.now
                 let url = try await engine.resolveCipherURL(cipherText: cipher)
                 let elapsed = clock.now - start
-                let valid = await StreamResolver.validateStream(url: url)
+                let valid = await StreamResolver.validateStream(url: url, range: "bytes=0-1023")
                 print("SwiftyJS live: \(client.clientName) itag \(format.itag ?? 0) ciphered, signed in \(elapsed), served=\(valid)")
                 if valid { signed += 1 }
             } else if let format = audio.first(where: { $0.url.map { StreamURLHasN.check($0) } == true }), let raw = format.url {
                 let url = try await program.rewritingN(in: raw, onNFailure: .fail)
-                let valid = await StreamResolver.validateStream(url: url)
+                let valid = await StreamResolver.validateStream(url: url, range: "bytes=0-1023")
                 print("SwiftyJS live: \(client.clientName) itag \(format.itag ?? 0) direct with n, rewritten served=\(valid)")
                 if valid { rewritten += 1 }
             } else {
@@ -109,7 +109,8 @@ struct JSCipherLiveTests {
                 providers: .live
             )
             let elapsed = clock.now - start
-            let served = await StreamResolver.validateStream(url: result.streamUrl)
+            // The start is served whenever the signature is right
+            let served = await StreamResolver.validateStream(url: result.streamUrl, range: "bytes=0-1023")
             print("SwiftyJS live: WEB_REMIX \(videoId) itag \(result.itag) resolved in \(elapsed), served=\(served)")
             #expect(result.clientName == YouTubeClient.webRemix.clientName)
             #expect(served, "googlevideo rejected the SwiftyJS-signed URL for \(videoId)")

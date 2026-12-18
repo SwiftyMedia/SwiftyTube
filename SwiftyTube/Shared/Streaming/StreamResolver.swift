@@ -364,24 +364,24 @@ public enum StreamResolver: Sendable {
         url.contains("?") ? "\(url)&pot=\(encodeQueryValue(pot))" : "\(url)?pot=\(encodeQueryValue(pot))"
     }
 
-    /// 1 KiB Range GET check.
+    /// 1 KiB Range GET check, at the stream's end: ANDROID_VR URLs can serve only the first minute, which no player can open
     public static func validateStream(
-        url: String,
+        url urlString: String,
         session: URLSession = .shared,
-        range: String = "bytes=0-1023",
+        range: String? = nil,
         onStreamRejection: (@Sendable () async -> Void)? = nil
     ) async -> Bool {
-        await checkStream(url: url, session: session, range: range, onStreamRejection: onStreamRejection) == .opens
+        await checkStream(url: urlString, session: session, range: range, onStreamRejection: onStreamRejection) == .opens
     }
 
     /// The same check, telling a URL googlevideo refused from one it never answered for
     public static func checkStream(
-        url: String,
+        url urlString: String,
         session: URLSession = .shared,
-        range: String = "bytes=0-1023",
+        range: String? = nil,
         onStreamRejection: (@Sendable () async -> Void)? = nil
     ) async -> StreamCheck {
-        guard let url = URL(string: url) else {
+        guard let url = URL(string: urlString) else {
             SwiftyTubeLog.error("Invalid URL for validation")
             return .refused(status: 0)
         }
@@ -389,7 +389,8 @@ public enum StreamResolver: Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 5
-        request.setValue(range, forHTTPHeaderField: "Range")
+        let checked = range ?? tailRange(of: urlString, minimumLength: 1024) ?? "bytes=0-1023"
+        request.setValue(checked, forHTTPHeaderField: "Range")
 
         do {
             let (_, httpResponse) = try await HttpClient.data(for: request, session: session)

@@ -14,16 +14,22 @@ import Testing
 /// which clients were asked, in order.
 private final class StubClients: URLProtocol, @unchecked Sendable {
     enum Answer {
-        case rateLimited, retired, playable, hls, garbage
+        case rateLimited, retired, playable, hls, garbage, botCheck, refused
     }
+
+    /// The visitor data `guide` hands out, unlike the one the tests start with
+    static let newVisitor = "Cgduvisitor"
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var answers: [String: Answer] = [:]
+    nonisolated(unsafe) private static var newGuestAnswers: [Answer] = []
     nonisolated(unsafe) private static var askedClients: [String] = []
 
-    static func reset(_ answers: [String: Answer]) {
+    /// `newGuests` answers the `/player` requests of new guests in turn; they get `answers` once it runs out
+    static func reset(_ answers: [String: Answer], newGuests: [Answer] = []) {
         lock.withLock {
             self.answers = answers
+            newGuestAnswers = newGuests
             askedClients = []
         }
     }
@@ -51,15 +57,28 @@ private final class StubClients: URLProtocol, @unchecked Sendable {
     {"playabilityStatus":{"status":"ERROR","reason":"YouTube is no longer supported in this application or device."}}
     """.utf8)
 
+    private static let botCheck = Data("""
+    {"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you\u{2019}re not a bot"}}
+    """.utf8)
+    private static let refused = Data("""
+    {"error":{"code":400,"message":"Precondition check failed.","status":"FAILED_PRECONDITION"}}
+    """.utf8)
+    private static let guide = Data("""
+    {"responseContext":{"visitorData":"\(newVisitor)"}}
+    """.utf8)
+
     override static func canInit(with request: URLRequest) -> Bool { true }
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
     override func startLoading() {
         guard let url = request.url, let client else { return }
-        let name = Self.clientName(in: request) ?? "?"
+        let isGuide = url.lastPathComponent == "guide"
+        let isNewGuest = request.value(forHTTPHeaderField: "X-Goog-Visitor-Id") == Self.newVisitor
+        let name = isGuide ? "guide" : Self.clientName(in: request) ?? "?"
         let answer: Answer? = Self.lock.withLock {
             Self.askedClients.append(name)
+            if isNewGuest, !Self.newGuestAnswers.isEmpty { return Self.newGuestAnswers.removeFirst() }
             return Self.answers[name]
         }
         let body: Data
@@ -68,9 +87,13 @@ private final class StubClients: URLProtocol, @unchecked Sendable {
         case .retired: body = Self.retired
         case .hls: body = Self.hls
         case .garbage: body = Data("not json".utf8)
-        case .playable, nil: body = Self.playable
+        case .botCheck: body = Self.botCheck
+        case .refused: body = Self.refused
+        case .playable, nil: body = isGuide ? Self.guide : Self.playable
         }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let response = HTTPURLResponse(
+            url: url, statusCode: answer == .refused ? 400 : 200, httpVersion: nil, headerFields: nil
+        )!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client.urlProtocol(self, didLoad: body)
         client.urlProtocolDidFinishLoading(self)
@@ -101,11 +124,13 @@ private final class StubRange: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var checks = 0
     nonisolated(unsafe) private static var status = 206
+    nonisolated(unsafe) private static var servesOnlyStart = false
 
-    static func reset(status: Int) {
+    static func reset(status: Int, servesOnlyStart: Bool = false) {
         lock.withLock {
             checks = 0
             self.status = status
+            self.servesOnlyStart = servesOnlyStart
         }
     }
 
@@ -119,7 +144,8 @@ private final class StubRange: URLProtocol, @unchecked Sendable {
         guard let url = request.url, let client else { return }
         let status = Self.lock.withLock {
             Self.checks += 1
-            return Self.status
+            let isStart = request.value(forHTTPHeaderField: "Range")?.hasPrefix("bytes=0-1023") == true
+            return Self.servesOnlyStart && !isStart ? 403 : Self.status
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -152,6 +178,8 @@ struct ClientHealthTests {
         #expect(UnplayableKind(reason: "This content isn't available, try again later.") == .rateLimited)
         #expect(UnplayableKind(reason: "This content isn\u{2019}t available, try again later.") == .rateLimited)
         #expect(UnplayableKind(reason: "YouTube is no longer supported in this application or device.") == .clientRetired)
+        #expect(UnplayableKind(reason: "Sign in to confirm you\u{2019}re not a bot") == .botCheck)
+        #expect(UnplayableKind(reason: "Sign in to confirm your age") == .other)
         #expect(UnplayableKind(reason: "Video unavailable") == .other)
         #expect(UnplayableKind(error: StreamError.noStreams) == .other)
     }
@@ -283,6 +311,98 @@ struct ClientHealthTests {
         _ = try? await StreamFallback.resolveVideoStream(request, using: innerTube)
         let failing = await innerTube.failingClients
         #expect(!failing.isCoolingDown(.visionOS))
+    }
+
+    @Test("A URL that serves only the start of the stream fails the Range check")
+    func partialStreamIsRejected() async throws {
+        URLProtocol.registerClass(StubRange.self)
+        defer { URLProtocol.unregisterClass(StubRange.self) }
+        StubClients.reset([:])
+        StubRange.reset(status: 206, servesOnlyStart: true)
+        await #expect(throws: StreamError.self) {
+            try await StreamFallback.resolveFirstValid(Self.checkedRequest(trust: false), using: makeClient(), cache: StreamCache())
+        }
+        #expect(StubRange.count == 1)
+    }
+
+    private static func visionOSRequest() -> StreamResolveRequest {
+        StreamResolveRequest(
+            videoId: "abcdefghijk",
+            chain: [
+                FallbackClient(client: .visionOS, skipValidation: false),
+                FallbackClient(client: .webRemix, skipValidation: true)
+            ],
+            policy: policy
+        )
+    }
+
+    @Test("A refused guest is replaced, and the new one is kept for the next song", arguments: [true, false])
+    func refusedGuestIsReplaced(byBotCheck: Bool) async throws {
+        let innerTube = makeClient()
+        let refusal: StubClients.Answer = byBotCheck ? .botCheck : .refused
+        StubClients.reset(["VISIONOS": refusal], newGuests: [.playable, .playable])
+        let first = try await StreamFallback.resolveFirstValid(Self.visionOSRequest(), using: innerTube, cache: StreamCache())
+        #expect(first.clientName == "VISIONOS")
+        #expect(StubClients.asked == ["VISIONOS", "guide", "VISIONOS"])
+
+        let next = try await StreamFallback.resolveFirstValid(Self.visionOSRequest(), using: innerTube, cache: StreamCache())
+        #expect(next.clientName == "VISIONOS")
+        #expect(StubClients.asked == ["VISIONOS", "guide", "VISIONOS", "VISIONOS"])
+    }
+
+    @Test("A new guest that is refused too makes way for another")
+    func refusedNewGuestIsReplaced() async throws {
+        StubClients.reset(["VISIONOS": .refused], newGuests: [.botCheck, .refused, .playable])
+        let result = try await StreamFallback.resolveFirstValid(Self.visionOSRequest(), using: makeClient(), cache: StreamCache())
+        #expect(result.clientName == "VISIONOS")
+        #expect(StubClients.asked == ["VISIONOS", "guide", "VISIONOS", "guide", "VISIONOS", "guide", "VISIONOS"])
+    }
+
+    @Test("When new guests are refused too, the chain goes on and the next song doesn't try them again")
+    func newGuestsAreLimited() async throws {
+        let innerTube = makeClient()
+        StubClients.reset(["VISIONOS": .refused])
+        let first = try await StreamFallback.resolveFirstValid(Self.visionOSRequest(), using: innerTube, cache: StreamCache())
+        #expect(first.clientName == "WEB_REMIX")
+        #expect(StubClients.asked.filter { $0 == "guide" }.count == 3)
+
+        StubClients.reset(["VISIONOS": .refused])
+        _ = try await StreamFallback.resolveFirstValid(Self.visionOSRequest(), using: innerTube, cache: StreamCache())
+        #expect(StubClients.asked == ["VISIONOS", "WEB_REMIX"])
+    }
+
+    private func makeSignedInClient() -> InnerTubeClient {
+        InnerTubeClient(
+            config: .music,
+            auth: AuthState(cookies: ["SAPISID": "test"], sapisid: "test", visitorData: "Cgt2aXNpdG9y"),
+            protocolClasses: [StubClients.self]
+        )
+    }
+
+    @Test("A refused signed-in session asks as a new guest and stays signed in")
+    func refusedSignedInSessionAsksAsGuest() async throws {
+        let innerTube = makeSignedInClient()
+        StubClients.reset(["VISIONOS": .refused], newGuests: [.refused, .playable, .playable])
+        for _ in 0..<2 {
+            let result = try await StreamFallback.resolveFirstValid(Self.visionOSRequest(), using: innerTube, cache: StreamCache())
+            #expect(result.clientName == "VISIONOS")
+        }
+        #expect(StubClients.asked == ["VISIONOS", "guide", "VISIONOS", "guide", "VISIONOS", "VISIONOS"])
+        let auth = await innerTube.currentAuth()
+        #expect(auth.sapisid == "test")
+        #expect(auth.visitorData == "Cgt2aXNpdG9y")
+        let guestAuth = await innerTube.guestCompanion?.currentAuth()
+        #expect(guestAuth?.sapisid == nil)
+        #expect(guestAuth?.cookies.isEmpty == true)
+    }
+
+    @Test("Signed in, a bot check goes on to the web client")
+    func signedInBotCheckKeepsTheSession() async throws {
+        let innerTube = makeSignedInClient()
+        StubClients.reset(["VISIONOS": .botCheck])
+        let result = try await StreamFallback.resolveFirstValid(Self.visionOSRequest(), using: innerTube, cache: StreamCache())
+        #expect(result.clientName == "WEB_REMIX")
+        #expect(StubClients.asked == ["VISIONOS", "WEB_REMIX"])
     }
 
     @Test("Video resolution skips the other direct clients after a rate-limit answer too")
