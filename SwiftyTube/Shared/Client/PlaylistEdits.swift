@@ -20,6 +20,8 @@ public enum PlaylistEditAction: Sendable {
     /// Move a song so it sits directly before `successorSetVideoId`.
     /// Omit the successor to move it to the end of the playlist.
     case moveVideoBefore(setVideoId: String, successorSetVideoId: String? = nil)
+    /// Add every song of another playlist in one edit; bare or `VL…` id
+    case addPlaylist(playlistId: String)
     /// Make an uploaded image the cover; the blob id comes from the cover upload
     case setCustomThumbnail(encryptedBlobId: String)
     /// Back to YouTube Music's own cover
@@ -74,6 +76,11 @@ public enum PlaylistEditAction: Sendable {
                 action["movedSetVideoIdSuccessor"] = successor
             }
             return action
+        case .addPlaylist(let playlistId):
+            return [
+                "action": "ACTION_ADD_PLAYLIST",
+                "addedFullListId": LibraryBrowseParser.normalizePlaylistId(playlistId)
+            ]
         case .setCustomThumbnail(let encryptedBlobId):
             return [
                 "action": "ACTION_SET_CUSTOM_THUMBNAIL",

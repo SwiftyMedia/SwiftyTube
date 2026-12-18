@@ -194,24 +194,102 @@ public actor MutationService {
         playlistId.hasPrefix("VL") ? String(playlistId.dropFirst(2)) : playlistId
     }
 
+    // MARK: - Playlist edits
+
+    private var editingPlaylists: Set<String> = []
+    private var playlistWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    /// Waits for earlier edits of the playlist, in the order they came, so a rollback only ever undoes its own entries
+    private func beginEditing(_ playlistId: String) async {
+        let key = Self.remotePlaylistId(playlistId)
+        guard editingPlaylists.contains(key) else {
+            editingPlaylists.insert(key)
+            return
+        }
+        // The edit before hands the playlist straight over, so a newcomer can't slip in between
+        await withCheckedContinuation { playlistWaiters[key, default: []].append($0) }
+    }
+
+    private func endEditing(_ playlistId: String) {
+        let key = Self.remotePlaylistId(playlistId)
+        guard var waiters = playlistWaiters[key], !waiters.isEmpty else {
+            editingPlaylists.remove(key)
+            return
+        }
+        let next = waiters.removeFirst()
+        playlistWaiters[key] = waiters.isEmpty ? nil : waiters
+        next.resume()
+    }
+
     public func addToPlaylist(playlistId: String, songId: String, setVideoId: String? = nil) async throws {
-        let entity = try? await store.fetchPlaylist(id: playlistId)
+        await beginEditing(playlistId)
+        defer { endEditing(playlistId) }
+        // A failed lookup must not pass for a local playlist and skip YouTube
+        let entity = try await store.fetchPlaylist(id: playlistId)
         let isLocal = entity?.browseId == nil
         let remoteId = Self.remotePlaylistId(playlistId)
 
         let entry = SyncPlaylistEntry(playlistId: playlistId, songId: songId, position: 0, setVideoId: setVideoId)
-        try await store.insertMapIgnoringConflicts(entry)
+        // A song already in the playlist keeps its entry if YouTube refuses
+        let inserted = try await store.insertMapIfAbsent(entry)
         guard !isLocal else { return }
 
         let actions = PlaylistEditAction.dictionaries([.addVideo(videoId: songId, setVideoId: setVideoId)])
         try await OptimisticMutation.attemptingRemote(
-            { _ = try await self.client.editPlaylist(playlistId: remoteId, actions: actions) },
-            rollback: { try? await self.store.deleteMapEntry(playlistId: playlistId, songId: songId) }
+            { try Self.requireSuccess(await self.client.editPlaylist(playlistId: remoteId, actions: actions)) },
+            rollback: {
+                if inserted { try? await self.store.deleteMapEntry(playlistId: playlistId, songId: songId) }
+            }
         )
     }
 
+    /// Adds every song of `sourcePlaylistId` to `playlistId` in one edit; `songIds` are its songs, stored locally first
+    public func addPlaylistToPlaylist(playlistId: String, sourcePlaylistId: String, songIds: [String]) async throws {
+        await beginEditing(playlistId)
+        defer { endEditing(playlistId) }
+        let entity = try await store.fetchPlaylist(id: playlistId)
+        // Only entries this call adds are undone; songs already in the playlist keep theirs
+        var added: [String] = []
+        let undo = { [store] (songIds: [String]) in
+            for songId in songIds {
+                do {
+                    try await store.deleteMapEntry(playlistId: playlistId, songId: songId)
+                } catch {
+                    SwiftyTubeLog.error("Couldn't undo \(songId) in \(playlistId): \(error.localizedDescription)")
+                }
+            }
+        }
+        do {
+            for songId in songIds {
+                let entry = SyncPlaylistEntry(playlistId: playlistId, songId: songId, position: 0, setVideoId: nil)
+                if try await store.insertMapIfAbsent(entry) { added.append(songId) }
+            }
+        } catch {
+            await undo(added)
+            throw error
+        }
+        guard entity?.browseId != nil else { return }
+
+        let actions = PlaylistEditAction.dictionaries([.addPlaylist(playlistId: sourcePlaylistId)])
+        let inserted = added
+        try await OptimisticMutation.attemptingRemote(
+            { try Self.requireSuccess(await self.client.editPlaylist(playlistId: Self.remotePlaylistId(playlistId), actions: actions)) },
+            rollback: { await undo(inserted) }
+        )
+    }
+
+    /// An edit answered with a status that isn't success was refused, even with HTTP 200
+    private static func requireSuccess(_ reply: [String: Any]) throws {
+        if let status = reply["status"] as? String, status != "STATUS_SUCCEEDED" {
+            SwiftyTubeLog.error("edit_playlist status=\(status)")
+            throw MutationError.playlistEditRefused(status: status)
+        }
+    }
+
     public func removeFromPlaylist(playlistId: String, songId: String, setVideoId: String) async throws {
-        let entity = try? await store.fetchPlaylist(id: playlistId)
+        await beginEditing(playlistId)
+        defer { endEditing(playlistId) }
+        let entity = try await store.fetchPlaylist(id: playlistId)
         let isLocal = entity?.browseId == nil
 
         if !isLocal {
@@ -256,7 +334,7 @@ public actor MutationService {
     }
 
     private func moveInPlaylist(playlistId: String, actions: [PlaylistEditAction]) async throws {
-        let entity = try? await store.fetchPlaylist(id: playlistId)
+        let entity = try await store.fetchPlaylist(id: playlistId)
         guard entity?.browseId != nil else {
             SwiftyTubeLog.debug("moveInPlaylist: \(playlistId) has no browseId — treated as local, skipping remote")
             return
@@ -288,7 +366,9 @@ public actor MutationService {
     }
 
     public func deletePlaylist(playlistId: String) async throws {
-        let entity = try? await store.fetchPlaylist(id: playlistId)
+        await beginEditing(playlistId)
+        defer { endEditing(playlistId) }
+        let entity = try await store.fetchPlaylist(id: playlistId)
         let isLocal = entity?.browseId == nil
 
         if !isLocal {

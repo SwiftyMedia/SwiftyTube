@@ -13,10 +13,13 @@ public struct PlayerRequestOptions: Sendable, Hashable {
     public var signatureTimestamp: Int?
     /// PoToken for web clients (`serviceIntegrityDimensions`).
     public var poToken: String?
+    /// A TV sign-in access token; the request then carries it instead of the cookies
+    public var tvAccessToken: String?
 
-    public init(signatureTimestamp: Int? = nil, poToken: String? = nil) {
+    public init(signatureTimestamp: Int? = nil, poToken: String? = nil, tvAccessToken: String? = nil) {
         self.signatureTimestamp = signatureTimestamp
         self.poToken = poToken
+        self.tvAccessToken = tvAccessToken
     }
 
     public static let `default` = PlayerRequestOptions()

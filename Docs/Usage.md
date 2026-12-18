@@ -488,6 +488,56 @@ let result = try await StreamResolver.resolve(
 let ok = await StreamResolver.validateStream(url: result.streamUrl)
 ```
 
+A client that fails twice in a row is tried last for 2 minutes, and one whose
+URL googlevideo rejected for 10 minutes; a success clears it. Each
+`InnerTubeClient` keeps its own record, and a video that simply can't play
+doesn't count.
+
+The size of a resolved stream, from a HEAD request (googlevideo URLs only):
+
+```swift
+let bytes = await tube.mediaContentLength(of: URL(string: result.streamUrl)!)   // nil if unknown
+```
+
+### SABR
+
+A web client (WEB_REMIX, WEB) can answer with SABR only: formats with neither
+a URL nor a cipher, plus a `serverAbrStreamingUrl`. `resolveFirstValid` then
+streams the audio through `SabrProxy`, which serves it to the player as one
+ordinary file on `127.0.0.1` with Range support, so seeking works. The
+returned `streamUrl` is that local URL. Downloads don't use it.
+
+```swift
+// The same thing on its own; nil when the response has no SABR stream
+let result = try await StreamFallback.resolveSabr(videoId: id, using: tube, providers: providers)
+await SabrProxy.shared.stop()   // ends every session and frees their memory
+```
+
+The GVS PoToken is minted only if googlevideo asks for one.
+
+### TV sign-in
+
+A Google sign-in as the YouTube TV app, entered on another device. Stream
+resolution uses it only for Premium-quality audio: with a token, the TV client
+is asked as well, and its stream is kept only when its bitrate is higher.
+
+```swift
+let signIn = TVSignIn()
+let code = try await signIn.requestCode()
+// show code.userCode and code.verificationURL (www.google.com/device)
+var tokens = try await signIn.waitForTokens(code)   // polls until entered; .denied, .codeExpired
+// keep tokens (Codable) in the keychain
+
+var providers = StreamResolveProviders.live
+providers.tvAccessToken = { await myStore.currentAccessToken() }
+
+if tokens.isExpiring() { tokens = try await signIn.refresh(tokens) }   // .signedOut: sign in again
+await signIn.revoke(tokens)
+```
+
+Downloads and video requests don't use it, nor `audioQuality` `.low`/`.medium`.
+Google has been restricting this sign-in; it can stop working at any time.
+
 For video (muxed, split or HLS), live streams and streams that haven't
 started yet, see [YouTube → Live streams](YouTube.md#live-streams).
 
@@ -593,6 +643,18 @@ real browser engine, and a headless JavaScriptCore page does not get one.
 `po_token.html` ships with the package; apps with their own copy keep working as a fallback.
 
 ## Parsing helpers
+
+Links people paste, from youtube.com, youtu.be and music.youtube.com:
+
+```swift
+switch YouTubeLink(text) {
+case .video(let id)?: ...          // watch, shorts, youtu.be
+case .playlist(let id)?: ...
+case .album(let id)?: ...          // MPRE… browse id, or an OLAK5uy_ album playlist
+case .artist(let channelId)?: ...
+case nil: ...                      // not a YouTube link: search for it
+}
+```
 
 Nil instead of crashes:
 

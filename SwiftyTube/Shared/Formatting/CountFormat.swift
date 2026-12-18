@@ -9,7 +9,7 @@ import Foundation
 
 /// Shared compact-count parsing and formatting.
 public enum CountFormat: Sendable {
-    /// Parses compact counts like "1.2M views", "500K", "12,345" into an integer.
+    /// Parses compact counts like "1.2M views", "500K", "12,345" into an integer; nil when it doesn't fit `Int64`
     public static func parseCompactCount(_ text: String) -> Int64? {
         let pattern = "^([\\d,.]+)\\s*([KMBT]?)\\s*views?$"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
@@ -30,7 +30,10 @@ public enum CountFormat: Sendable {
             default: break
             }
         }
-        return Int64(number * multiplier)
+        // Out-of-range or non-finite counts would trap the conversion
+        let count = number * multiplier
+        guard (0..<0x1p63).contains(count) else { return nil }
+        return Int64(count)
     }
 }
 

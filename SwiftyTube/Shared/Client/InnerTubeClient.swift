@@ -31,6 +31,7 @@ public actor InnerTubeClient {
     var visitorPrimeTask: Task<Void, Never>?
     /// Clients YouTube has retired, skipped by the stream fallback loops.
     let retiredClients = RetiredClients()
+    let failingClients = FailingClients()
     /// Clients whose stream URLs passed the Range check recently.
     let trustedClients = TrustedClients()
     /// The same for video URLs, checked apart: a client can serve audio and not video
@@ -192,7 +193,7 @@ public actor InnerTubeClient {
             locale: locale ?? config.defaultLocale,
             options: options
         )
-        return try await post(endpoint: "player", body: body, client: client)
+        return try await post(endpoint: "player", body: body, client: client, bearerToken: options.tvAccessToken)
     }
 
     /// Typed `/player` decode.
@@ -205,7 +206,7 @@ public actor InnerTubeClient {
         as type: T.Type = T.self
     ) async throws -> T {
         let client = client ?? config.defaultClient
-        if !client.loginSupported, let guestCompanion {
+        if !client.loginSupported, options.tvAccessToken == nil, let guestCompanion {
             return try await guestCompanion.playerResponse(
                 videoId: videoId, playlistId: playlistId, client: client, locale: locale, options: options, as: type
             )
@@ -219,7 +220,7 @@ public actor InnerTubeClient {
         )
         let data: Data
         do {
-            data = try await postData(endpoint: "player", body: body, client: client)
+            data = try await postData(endpoint: "player", body: body, client: client, bearerToken: options.tvAccessToken)
         } catch InnerTubeError.httpError(let status, let errorData)
             where status == 400 && !client.loginSupported && auth.sapisid != nil
             && String(bytes: errorData, encoding: .utf8)?.contains("FAILED_PRECONDITION") == true {
@@ -284,6 +285,13 @@ public actor InnerTubeClient {
         if client.isEmbedded {
             body["thirdParty"] = ["embedUrl": "https://www.youtube.com/embed/\(videoId)"]
         }
+        // The TV token names its own account, so the cookie session's brand page goes, as its header does
+        if options.tvAccessToken != nil, var context = body["context"] as? [String: Any],
+           var user = context["user"] as? [String: Any] {
+            user["onBehalfOfUser"] = nil
+            context["user"] = user
+            body["context"] = context
+        }
         return body
     }
 
@@ -291,9 +299,10 @@ public actor InnerTubeClient {
         endpoint: String,
         body: [String: Any],
         client: YouTubeClient?,
-        retryPolicy: RetryPolicy = .innerTube
+        retryPolicy: RetryPolicy = .innerTube,
+        bearerToken: String? = nil
     ) async throws -> [String: Any] {
-        let data = try await postData(endpoint: endpoint, body: body, client: client, retryPolicy: retryPolicy)
+        let data = try await postData(endpoint: endpoint, body: body, client: client, retryPolicy: retryPolicy, bearerToken: bearerToken)
         let json = data.count > Self.offActorParseThreshold
             ? try await Self.parseObjectOffActor(data)
             : try Self.parseObject(data)
@@ -344,7 +353,8 @@ public actor InnerTubeClient {
         endpoint: String,
         body: [String: Any],
         client: YouTubeClient?,
-        retryPolicy: RetryPolicy = .innerTube
+        retryPolicy: RetryPolicy = .innerTube,
+        bearerToken: String? = nil
     ) async throws -> Data {
         let client = client ?? config.defaultClient
         let requestID = String(UUID().uuidString.prefix(8))
@@ -353,7 +363,8 @@ public actor InnerTubeClient {
             endpoint: endpoint,
             body: body,
             client: client,
-            auth: auth
+            auth: auth,
+            bearerToken: bearerToken
         )
         let hasCookie = request.value(forHTTPHeaderField: "Cookie") != nil
         let hasAuth = request.value(forHTTPHeaderField: "Authorization") != nil

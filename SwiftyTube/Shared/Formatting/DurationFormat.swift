@@ -30,8 +30,9 @@ public enum DurationFormat: Sendable {
     /// "m:ss" for playback positions. Never empty; clamps negatives and
     /// non-finite values to "0:00".
     public static func playbackTime(_ t: TimeInterval) -> String {
-        guard t.isFinite else { return "0:00" }
-        let total = max(Int(t), 0)
+        guard t.isFinite, t > 0 else { return "0:00" }
+        // Capped below 2^62 so the Int conversion can't trap
+        let total = Int(min(t, 0x1p62))
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let seconds = total % 60
@@ -41,30 +42,27 @@ public enum DurationFormat: Sendable {
         return "\(minutes):\(String(format: "%02d", seconds))"
     }
 
-    /// Parses spoken durations like "1 hr 23 mins", "45 mins" or "2 hours".
+    /// Parses spoken durations like "1 hr 23 mins", "45 mins" or "2 hours"; nil when absent or on overflow
     public static func parseSpoken(_ text: String) -> Int? {
         let lower = text.lowercased()
         var total = 0
         var found = false
         // Matches "<number> <unit>" pairs; units cover hr/hour/h, min/m, sec/s.
-        let pattern = "(\\d+)\\s*(hours?|hrs?|\\bh\\b|minutes?|mins?|\\bm\\b|seconds?|secs?|\\bs\\b)"
+        let pattern = "([0-9]+)\\s*(hours?|hrs?|\\bh\\b|minutes?|mins?|\\bm\\b|seconds?|secs?|\\bs\\b)"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(lower.startIndex..., in: lower)
         for match in regex.matches(in: lower, range: range) {
             guard let numRange = Range(match.range(at: 1), in: lower),
-                  let unitRange = Range(match.range(at: 2), in: lower),
-                  let number = Int(lower[numRange]) else { continue }
+                  let unitRange = Range(match.range(at: 2), in: lower) else { continue }
+            // Only overflow stops ASCII digits from parsing
+            guard let number = Int(lower[numRange]) else { return nil }
             let unit = String(lower[unitRange])
-            if unit.hasPrefix("h") {
-                total += number * 3600
-                found = true
-            } else if unit.hasPrefix("m") {
-                total += number * 60
-                found = true
-            } else if unit.hasPrefix("s") {
-                total += number
-                found = true
-            }
+            let unitSeconds = unit.hasPrefix("h") ? 3600 : unit.hasPrefix("m") ? 60 : 1
+            let (seconds, productOverflow) = number.multipliedReportingOverflow(by: unitSeconds)
+            let (sum, sumOverflow) = total.addingReportingOverflow(seconds)
+            if productOverflow || sumOverflow { return nil }
+            total = sum
+            found = true
         }
         return found ? total : nil
     }
@@ -94,11 +92,11 @@ public enum DurationFormat: Sendable {
             }
         }
 
-        // 2. lengthSeconds — raw seconds string from player response
-        if let lengthSeconds = renderer["lengthSeconds"] as? String, let seconds = Int(lengthSeconds) {
+        // 2. lengthSeconds — raw seconds from player response; negative or oversized values skipped
+        if let lengthSeconds = renderer["lengthSeconds"] as? String, let seconds = Int(lengthSeconds), seconds >= 0 {
             return seconds
         }
-        if let lengthSeconds = renderer["lengthSeconds"] as? Int {
+        if let lengthSeconds = renderer["lengthSeconds"] as? Int, lengthSeconds >= 0 {
             return lengthSeconds
         }
 

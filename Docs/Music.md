@@ -94,6 +94,27 @@ let shelves = YouTubeMusicShelfParser.songShelves(in: artistPage)
 // or flat: YouTubeMusicShelfParser.songs(in: artistPage)
 ```
 
+## Home, explore and detail pages
+
+Typed page parsers; shelf items come back as `YouTubeMusicItem`
+(`.song` / `.album` / `.artist` / `.playlist` / `.podcast` / `.episode`):
+
+```swift
+let home = YouTubeMusicHomeParser.page(in: homeJSON)           // chips, sections, continuation
+let more = YouTubeMusicHomeParser.continuation(in: nextJSON)   // sections, continuation
+let explore = YouTubeMusicExploreParser.sections(in: exploreJSON) // .rows / .cards / .moods
+let album = YouTubeMusicAlbumParser.page(in: albumJSON)
+let podcast = YouTubeMusicPodcastParser.page(in: showJSON)
+
+// Playlist header from the first page, tracks from every page's rows
+let (first, rows) = try await detail.fetchPlaylistRows(playlistId: id)
+let playlist = YouTubeMusicPlaylistParser.page(firstPage: first, rows: rows)
+// playlist.isEditable: the account owns it
+```
+
+`YouTubeMusicItemParser` parses single cards and list rows
+(`song(_:)`, `album(_:)`, `twoRowItem(_:)`, `items(in:)`, ...).
+
 ## Watch-time beacon
 
 `recordWatch` fires the lightweight `api/stats/playback` ping that marks a
@@ -140,6 +161,8 @@ try await mutations.removeFromPlaylist(playlistId: id, songId: videoId, setVideo
 _ = try await mutations.createPlaylist(title: "Gym")   // returns playlistId
 try await mutations.deletePlaylist(playlistId: id)
 try await mutations.renamePlaylist(playlistId: id, newName: "Run")
+// A whole YouTube Music playlist in one edit; songIds are its songs, for the local store
+try await mutations.addPlaylistToPlaylist(playlistId: id, sourcePlaylistId: "PL…", songIds: ids)
 
 try await mutations.saveAlbum(browseId: albumBrowseId, title: "...", thumbnailUrl: url)
 try await mutations.unsaveAlbum(browseId: albumBrowseId)
@@ -173,6 +196,24 @@ the music `/next` response no longer ships the watch header, so `/player` is
 the source for now-playing metadata. `YouTubeMusicArtistParser.biography(in:)`
 pulls an artist page's bio; `ArtistCredits.parse(runs:)` splits byline runs
 into `(name, browseId)` pairs.
+
+## Lyrics
+
+YouTube Music's own lyrics, from the song's Lyrics tab:
+
+```swift
+if let lyrics = try await tube.youTubeMusicLyrics(videoId: id) {
+    lyrics.isSynced   // timed lines in lyrics.lines (start/end in seconds)
+    lyrics.text       // the whole text either way
+    lyrics.source     // "Source: Musixmatch"
+}
+```
+
+It asks the iOS Music app's lyrics page first, the only one that can carry
+timing, and the web page if that is refused. Signed out, the iOS page
+currently has the lines without timing, so expect plain lyrics; nil means the
+song has no Lyrics tab. The parsers (`YouTubeMusicLyricsParser`) work on raw
+`/next` and `/browse` responses too.
 
 ## Uploads
 

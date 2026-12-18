@@ -198,8 +198,157 @@ public enum StreamFallback: Sendable {
         providers: StreamResolveProviders = .none
     ) async throws -> PlaybackResult {
         if request.policy.useCache, let cached = await cache.get(videoId: request.videoId) {
-            return cached
+            if await isStillUsable(cached, request: request, cache: cache, providers: providers) { return cached }
+            await cache.remove(videoId: request.videoId)
         }
+        // With a TV sign-in the TV app is asked alongside the chain: a Premium account can get better audio there
+        let generation = await cache.signedInGeneration
+        let tvLeg = Task { await signedInTVStream(request, using: innerTube, providers: providers) }
+        return try await withTaskCancellationHandler {
+            let baseline: Result<Resolved, Error>
+            do {
+                baseline = .success(try await resolveChain(request, using: innerTube, cache: cache, providers: providers))
+            } catch {
+                baseline = .failure(error)
+            }
+            // Once the chain has a stream, the TV app gets a short grace period instead of holding playback up
+            let chain = try? baseline.get()
+            let upgrade = await value(of: tvLeg, within: chain == nil ? tvOnlyLimit : tvUpgradeGrace)
+            let chosen: Resolved
+            // With no chain stream any TV stream will do, even one that reports no bitrate
+            if let upgrade, chain.map({ upgrade.result.bitrate > $0.result.bitrate }) ?? true {
+                SwiftyTubeLog.notice("TV sign-in stream chosen: itag \(upgrade.result.itag) at \(upgrade.result.bitrate / 1000) kbps")
+                if request.policy.storeInCache {
+                    await cache.setSignedIn(videoId: request.videoId, result: upgrade.result, since: generation)
+                }
+                // The chain's SABR track would otherwise keep downloading for nothing
+                if let chain { await discardSabr(chain.result, proxy: providers.sabrProxy) }
+                chosen = upgrade
+            } else {
+                chosen = try baseline.get()
+            }
+            // Reported once, for the stream that plays, not for every candidate tried
+            if let format = chosen.format {
+                await providers.resolvedFormatHandler?(format)
+            }
+            return chosen.result
+        } onCancel: {
+            tvLeg.cancel()
+        }
+    }
+
+    /// How long the TV app may take after the chain already has a stream
+    static let tvUpgradeGrace: Duration = .seconds(2)
+
+    /// How long the TV app may take when it's the only stream left
+    static let tvOnlyLimit: Duration = .seconds(20)
+
+    /// `task`'s value if it comes within `limit` (nil: no limit) and the caller isn't cancelled; otherwise nil and the task is cancelled
+    static func value<T: Sendable>(of task: Task<T?, Never>, within limit: Duration?) async -> T? {
+        // Returns on the first answer, without waiting for a task that ignores its cancellation
+        let first = FirstAnswer<T>()
+        Task { first.answer(await task.value) }
+        let timer = limit.map { limit in
+            Task {
+                try? await Task.sleep(for: limit)
+                if first.answer(nil) { task.cancel() }
+            }
+        }
+        let value = await withTaskCancellationHandler {
+            await withCheckedContinuation { first.wait($0) }
+        } onCancel: {
+            if first.answer(nil) { task.cancel() }
+        }
+        timer?.cancel()
+        return value
+    }
+
+    /// A cached stream plays only while its SABR track is served, and a TV sign-in one only while that sign-in lasts
+    private static func isStillUsable(
+        _ result: PlaybackResult,
+        request: StreamResolveRequest,
+        cache: StreamCache,
+        providers: StreamResolveProviders
+    ) async -> Bool {
+        if await isStaleSabr(result, proxy: providers.sabrProxy) { return false }
+        if await cache.isSignedInTV(videoId: request.videoId) {
+            return await tvSignInToken(for: request, providers: providers) != nil
+        }
+        return true
+    }
+
+    /// A SABR URL only plays while the proxy still knows its track; after that it answers 404
+    private static func isStaleSabr(_ result: PlaybackResult, proxy: SabrProxy) async -> Bool {
+        guard let url = sabrURL(result) else { return false }
+        return !(await proxy.isServing(url))
+    }
+
+    /// Stops the proxy track behind a SABR stream nobody will play
+    private static func discardSabr(_ result: PlaybackResult, proxy: SabrProxy) async {
+        guard let url = sabrURL(result) else { return }
+        await proxy.stop(url)
+    }
+
+    private static func sabrURL(_ result: PlaybackResult) -> URL? {
+        guard let url = URL(string: result.streamUrl), url.host == "127.0.0.1", url.path.hasPrefix("/sabr/") else { return nil }
+        return url
+    }
+
+    private static func isAAC(_ result: PlaybackResult) -> Bool {
+        let mime = result.mimeType.lowercased()
+        return mime.contains("mp4a") || mime.contains("aac")
+    }
+
+    /// Whether a failure could mean the formats are only reachable through SABR
+    private static func isSabrOnlyAnswer(_ error: Error) -> Bool {
+        // `noStreams` means no streaming data at all, so no SABR URL either
+        if case .noStreamUrl = error as? StreamError { return true }
+        return false
+    }
+
+    /// The token, for songs the TV app can play at the quality the user asked for
+    private static func tvSignInToken(for request: StreamResolveRequest, providers: StreamResolveProviders) async -> String? {
+        guard let source = providers.tvAccessToken,
+              !request.options.forDownload, !request.options.preferVideo,
+              [.auto, .high].contains(request.options.audioQuality),
+              request.chain.contains(where: { $0.client == .tvHtml5 }) else { return nil }
+        return await source()
+    }
+
+    /// The TV app's stream for the signed-in account, or nil when signed out or it has none that opens
+    private static func signedInTVStream(
+        _ request: StreamResolveRequest,
+        using innerTube: InnerTubeClient,
+        providers: StreamResolveProviders
+    ) async -> Resolved? {
+        guard let token = await tvSignInToken(for: request, providers: providers) else { return nil }
+        var options = request.options
+        options.tvAccessToken = token
+        let report = FormatReport()
+        do {
+            let result = try await StreamResolver.resolve(
+                videoId: request.videoId, client: .tvHtml5, using: innerTube, options: options,
+                providers: report.catching(providers)
+            )
+            if request.policy.preferAAC, !isAAC(result) { return nil }
+            if request.policy.validateStreams, !(await StreamResolver.validateStream(url: result.streamUrl)) {
+                SwiftyTubeLog.debug("TV sign-in stream failed the Range check")
+                return nil
+            }
+            return Resolved(result: result, format: report.format)
+        } catch {
+            SwiftyTubeLog.debug("TV sign-in stream unavailable: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// The fallback chain itself, first valid URL wins
+    private static func resolveChain(
+        _ request: StreamResolveRequest,
+        using innerTube: InnerTubeClient,
+        cache: StreamCache,
+        providers: StreamResolveProviders
+    ) async throws -> Resolved {
 
         var poTokens: PoTokenPrefetch?
         if let provider = providers.poTokenProvider,
@@ -217,11 +366,14 @@ public enum StreamFallback: Sendable {
         let isGuest = await innerTube.auth.sapisid == nil
 
         var lastError: Error?
-        var nonAACFallback: PlaybackResult?
+        var nonAACFallback: Resolved?
+        // SABR-only answers wait until no client gives a direct URL: a SABR stream lives on this device's proxy
+        var sabrAnswers: [SabrAnswer] = []
         var preparer = providers.preparer()
         var progress = ChainProgress(retired: innerTube.retiredClients)
+        let failing = innerTube.failingClients
 
-        for entry in request.chain {
+        for entry in failing.ordered(request.chain) {
             if progress.shouldSkip(entry.client) { continue }
             preparer.start(for: entry.client)
             var options = request.options
@@ -236,13 +388,14 @@ public enum StreamFallback: Sendable {
                 }
             }
 
+            let report = FormatReport()
             do {
                 let result = try await StreamResolver.resolve(
                     videoId: request.videoId,
                     client: entry.client,
                     using: innerTube,
                     options: options,
-                    providers: providers
+                    providers: report.catching(providers)
                 )
 
                 if request.policy.validateStreams, !entry.skipValidation {
@@ -250,12 +403,13 @@ public enum StreamFallback: Sendable {
                     if request.policy.trustRecentlyValidatedClients, trusted.isTrusted(entry.client) {
                         SwiftyTubeLog.debug("\(result.clientName) URLs passed recently, skipping Range validation")
                     } else {
-                        let valid = await StreamResolver.validateStream(
+                        let check = await StreamResolver.checkStream(
                             url: result.streamUrl,
                             onStreamRejection: providers.onStreamRejection
                         )
-                        guard valid else {
+                        guard check == .opens else {
                             trusted.failed(entry.client)
+                            failing.failed(entry.client, after: check)
                             lastError = StreamError.validationFailed(result.clientName)
                             SwiftyTubeLog.debug("\(result.clientName) Range validation failed, trying next")
                             continue
@@ -272,35 +426,84 @@ public enum StreamFallback: Sendable {
                     }
                 }
 
+                failing.succeeded(entry.client)
                 if request.policy.preferAAC {
-                    let mime = result.mimeType.lowercased()
-                    if !(mime.contains("mp4a") || mime.contains("aac")) {
+                    if !isAAC(result) {
                         SwiftyTubeLog.debug("\(result.clientName) returned non-AAC (\(result.mimeType))")
                         if nonAACFallback == nil {
-                            nonAACFallback = result
+                            nonAACFallback = Resolved(result: result, format: report.format)
                         }
                         continue
                     }
                 } else if request.policy.storeInCache {
                     await cache.set(videoId: request.videoId, result: result)
                 }
-                return result
+                return Resolved(result: result, format: report.format)
             } catch {
                 lastError = error
+                // A web client's answer can be SABR only: formats with neither a URL nor a cipher
+                if entry.client.useWebPoTokens, !request.options.forDownload, isSabrOnlyAnswer(error) {
+                    SwiftyTubeLog.debug("\(entry.client.clientName) answered SABR only, trying it after the other clients")
+                    sabrAnswers.append(SabrAnswer(entry: entry, options: options, error: error))
+                    continue
+                }
                 SwiftyTubeLog.error("\(entry.client.clientName) failed: \(error.localizedDescription)")
-                progress.note(error, from: entry.client)
+                progress.note(error, from: entry.client, failing: failing)
+            }
+        }
+
+        for answer in sabrAnswers where !progress.shouldSkip(answer.entry.client) {
+            let report = FormatReport()
+            do {
+                guard let sabr = try await resolveSabr(
+                    videoId: request.videoId, client: answer.entry.client, using: innerTube, options: answer.options,
+                    providers: report.catching(providers), proxy: providers.sabrProxy
+                ) else {
+                    progress.note(answer.error, from: answer.entry.client, failing: failing)
+                    continue
+                }
+                // The proxy's URL gets the same Range check a direct URL would
+                if request.policy.validateStreams, !answer.entry.skipValidation {
+                    let check = await StreamResolver.checkStream(url: sabr.streamUrl)
+                    guard check == .opens else {
+                        await discardSabr(sabr, proxy: providers.sabrProxy)
+                        lastError = StreamError.validationFailed(sabr.clientName)
+                        failing.failed(answer.entry.client, after: check)
+                        SwiftyTubeLog.debug("\(sabr.clientName) SABR stream failed the Range check, trying next")
+                        continue
+                    }
+                }
+                failing.succeeded(answer.entry.client)
+                // Held back like any other non-AAC stream when AAC is preferred
+                if request.policy.preferAAC, !isAAC(sabr) {
+                    if nonAACFallback == nil {
+                        nonAACFallback = Resolved(result: sabr, format: report.format)
+                    } else {
+                        await discardSabr(sabr, proxy: providers.sabrProxy)
+                    }
+                    continue
+                }
+                if request.policy.storeInCache {
+                    await cache.set(videoId: request.videoId, result: sabr)
+                }
+                return Resolved(result: sabr, format: report.format)
+            } catch {
+                lastError = error
+                SwiftyTubeLog.error("\(answer.entry.client.clientName) SABR failed: \(error.localizedDescription)")
+                progress.note(error, from: answer.entry.client, failing: failing)
             }
         }
 
         if request.policy.preferAAC, let fallback = nonAACFallback {
-            SwiftyTubeLog.debug("No AAC stream found - falling back to \(fallback.mimeType)")
+            SwiftyTubeLog.debug("No AAC stream found - falling back to \(fallback.result.mimeType)")
             return fallback
         }
 
         if request.policy.expiredCacheFallback,
-           let expired = await cache.getExpired(videoId: request.videoId) {
+           let expired = await cache.getExpired(videoId: request.videoId),
+           await isStillUsable(expired, request: request, cache: cache, providers: providers) {
             SwiftyTubeLog.notice("All clients failed for \(request.videoId), falling back to expired cache")
-            return expired
+            return Resolved(result: expired, format: nil)
         }
         throw lastError ?? StreamError.allClientsFailed
     }
@@ -340,11 +543,12 @@ public enum StreamFallback: Sendable {
         var lastError: Error?
         var preparer = providers.preparer()
         var progress = ChainProgress(retired: innerTube.retiredClients)
+        let failing = innerTube.failingClients
         if request.chain.needsVisitorData {
             await innerTube.primeVisitorData()
         }
 
-        for entry in request.chain {
+        for entry in failing.ordered(request.chain) {
             if progress.shouldSkip(entry.client) { continue }
             preparer.start(for: entry.client)
             let clientName = entry.client.clientName
@@ -407,6 +611,7 @@ public enum StreamFallback: Sendable {
                             for: quality,
                             in: HLSMultivariantPlaylist.variants(in: playlist)
                         )?.bandwidth
+                    failing.succeeded(entry.client)
                     return ResolvedVideoStream(
                         stream: .hls(hlsURL),
                         isLive: true,
@@ -443,7 +648,9 @@ public enum StreamFallback: Sendable {
                 }
 
                 if let candidate {
-                    if await videoOpens(candidate.videoURL, from: entry, request: request, using: innerTube) {
+                    let check = await videoCheck(candidate.videoURL, from: entry, request: request, using: innerTube)
+                    if check == .opens {
+                        failing.succeeded(entry.client)
                         return ResolvedVideoStream(
                             stream: candidate.stream,
                             isLive: false,
@@ -452,9 +659,12 @@ public enum StreamFallback: Sendable {
                         )
                     }
                     lastError = StreamError.validationFailed(clientName)
+                    // The client still serves when its HLS below plays
+                    if hlsURL?.isEmpty != false { failing.failed(entry.client, after: check) }
                 }
 
                 if let hlsURL, !hlsURL.isEmpty {
+                    failing.succeeded(entry.client)
                     return ResolvedVideoStream(
                         stream: .hls(hlsURL),
                         isLive: false,
@@ -467,7 +677,7 @@ public enum StreamFallback: Sendable {
             } catch {
                 lastError = error
                 SwiftyTubeLog.error("Video resolution failed for \(clientName): \(error)")
-                progress.note(error, from: entry.client)
+                progress.note(error, from: entry.client, failing: failing)
             }
         }
 
@@ -483,24 +693,25 @@ public enum StreamFallback: Sendable {
 
     /// The Range check `resolveFirstValid` does, on the video URL: some clients
     /// (ANDROID_VR) serve audio that opens and video that is refused with a 403
-    private static func videoOpens(
+    private static func videoCheck(
         _ url: String,
         from entry: FallbackClient,
         request: StreamResolveRequest,
         using innerTube: InnerTubeClient
-    ) async -> Bool {
-        guard request.policy.validateStreams, !entry.skipValidation else { return true }
+    ) async -> StreamCheck {
+        guard request.policy.validateStreams, !entry.skipValidation else { return .opens }
         let trusted = innerTube.trustedVideoClients
         if request.policy.trustRecentlyValidatedClients, trusted.isTrusted(entry.client) {
-            return true
+            return .opens
         }
-        guard await StreamResolver.validateStream(url: url) else {
+        let check = await StreamResolver.checkStream(url: url)
+        guard check == .opens else {
             trusted.failed(entry.client)
             SwiftyTubeLog.debug("\(entry.client.clientName) video URL failed the Range check, trying next")
-            return false
+            return check
         }
         trusted.passed(entry.client)
-        return true
+        return .opens
     }
 
     /// Resolves a single format's stream URL, going through the cipher if needed.
@@ -524,4 +735,65 @@ public enum StreamFallback: Sendable {
         let audio = "%\(audioURL.utf8.count)%\(audioURL)\(lengthParam)"
         return "edl://!new_stream;!no_clip;!no_chapters;\(video);!new_stream;!no_clip;!no_chapters;\(audio)"
     }
+}
+
+/// A stream and its format report, held back until it is the stream returned
+private struct Resolved: Sendable {
+    let result: PlaybackResult
+    let format: ResolvedFormatInfo?
+}
+
+/// Keeps one resolve's format report instead of passing it straight to the app
+private final class FormatReport: Sendable {
+    private let caught = OSAllocatedUnfairLock<ResolvedFormatInfo?>(initialState: nil)
+
+    var format: ResolvedFormatInfo? { caught.withLock { $0 } }
+
+    func catching(_ providers: StreamResolveProviders) -> StreamResolveProviders {
+        guard providers.resolvedFormatHandler != nil else { return providers }
+        var copy = providers
+        copy.resolvedFormatHandler = { [caught] info in caught.withLock { $0 = info } }
+        return copy
+    }
+}
+
+/// The first answer of a race; later answers are ignored
+private final class FirstAnswer<T: Sendable>: Sendable {
+    private struct State: Sendable {
+        var waiter: CheckedContinuation<T?, Never>?
+        var answered = false
+        var answer: T?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func wait(_ continuation: CheckedContinuation<T?, Never>) {
+        let early = state.withLock { state -> T?? in
+            if state.answered { return .some(state.answer) }
+            state.waiter = continuation
+            return nil
+        }
+        if let early { continuation.resume(returning: early) }
+    }
+
+    /// True when this was the first answer
+    @discardableResult
+    func answer(_ value: T?) -> Bool {
+        let (first, waiter) = state.withLock { state -> (Bool, CheckedContinuation<T?, Never>?) in
+            guard !state.answered else { return (false, nil) }
+            state.answered = true
+            state.answer = value
+            defer { state.waiter = nil }
+            return (true, state.waiter)
+        }
+        waiter?.resume(returning: value)
+        return first
+    }
+}
+
+/// A web client's SABR-only answer, tried once the rest of the chain has no direct URL
+private struct SabrAnswer {
+    let entry: FallbackClient
+    let options: StreamResolveOptions
+    let error: Error
 }

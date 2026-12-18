@@ -334,5 +334,13 @@ public struct SyncPlaylistEntry: Sendable, Hashable {
 
 public enum MutationError: Error, LocalizedError, Sendable {
     case playlistCreationFailed
-    public var errorDescription: String? { "Failed to create playlist" }
+    /// YouTube answered the playlist edit with a status other than success
+    case playlistEditRefused(status: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .playlistCreationFailed: "Failed to create playlist"
+        case .playlistEditRefused: "YouTube didn't accept the playlist change"
+        }
+    }
 }

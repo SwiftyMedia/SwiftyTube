@@ -53,6 +53,8 @@ public protocol LibrarySyncStore: Sendable {
     func deletePlaylist(id: String) async throws
     func deleteMapsForPlaylist(playlistId: String) async throws
     func insertMapIgnoringConflicts(_ entry: SyncPlaylistEntry) async throws
+    /// Inserts the entry unless the playlist already has the song; true when this call added it
+    func insertMapIfAbsent(_ entry: SyncPlaylistEntry) async throws -> Bool
     func fetchMapEntry(playlistId: String, songId: String) async throws -> SyncPlaylistEntry?
     func deleteMapEntry(playlistId: String, songId: String) async throws
 
@@ -71,4 +73,13 @@ public protocol LibrarySyncStore: Sendable {
     func saveAlbum(_ album: SyncAlbum) async throws
     func fetchPodcast(id: String) async throws -> SyncPodcast?
     func savePodcast(_ podcast: SyncPodcast) async throws
+}
+
+public extension LibrarySyncStore {
+    /// Check then insert; a store that can answer in one statement should
+    func insertMapIfAbsent(_ entry: SyncPlaylistEntry) async throws -> Bool {
+        guard try await fetchMapEntry(playlistId: entry.playlistId, songId: entry.songId) == nil else { return false }
+        try await insertMapIgnoringConflicts(entry)
+        return true
+    }
 }
