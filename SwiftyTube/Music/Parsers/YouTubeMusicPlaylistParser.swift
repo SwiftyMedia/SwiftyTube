@@ -17,17 +17,20 @@ public enum YouTubeMusicPlaylistParser: Sendable {
         }
 
         page.songs = songs(inRows: rows)
+        // Summed track lengths beat the rounded header length, but only when every track is there
+        let headerCount = page.songCount
         if page.songCount == 0 { page.songCount = page.songs.count }
-        // Summed track lengths beat the rounded header length
-        if let songDuration = totalDuration(of: page.songs), songDuration > 0 { page.duration = songDuration }
+        if page.songs.count >= headerCount, let songDuration = totalDuration(of: page.songs), songDuration > 0 {
+            page.duration = songDuration
+        }
         return page
     }
 
-    /// Sum of track lengths; nil when a length is negative or the sum overflows
+    /// Sum of track lengths; nil when a track has no length (0) or a bad one, or the sum overflows
     private static func totalDuration(of songs: [YouTubeMusicSong]) -> Int? {
         var total = 0
         for song in songs {
-            guard song.duration >= 0 else { return nil }
+            guard song.duration > 0 else { return nil }
             let (sum, overflow) = total.addingReportingOverflow(song.duration)
             if overflow { return nil }
             total = sum
@@ -131,18 +134,17 @@ public enum YouTubeMusicPlaylistParser: Sendable {
                 if let count = YouTubeMusicAlbumParser.firstNumber(in: trimmed) { page.songCount = count }
             } else if trimmed.contains(":") {
                 page.duration = DurationFormat.parseClock(trimmed) ?? 0
-            } else if ["min", "mins", "minute", "minutes"].contains(where: { lower.hasSuffix($0) }) {
-                if let length = seconds(YouTubeMusicAlbumParser.firstNumber(in: trimmed), per: 60) { page.duration = length }
-            } else if ["hour", "hours", "hr", "hrs"].contains(where: { lower.hasSuffix($0) }) {
-                if let length = seconds(YouTubeMusicAlbumParser.firstNumber(in: trimmed), per: 3600) { page.duration = length }
+            } else if let length = spokenLength(lower) {
+                page.duration = length
             }
         }
     }
 
-    /// `count` units in seconds; nil when the product overflows
-    private static func seconds(_ count: Int?, per unit: Int) -> Int? {
-        guard let count else { return nil }
-        let (product, overflow) = count.multipliedReportingOverflow(by: unit)
-        return overflow ? nil : product
+    /// Every unit of "1 hr 23 mins", "6+ hours" or "1,200 minutes"; nil when there is none or it overflows
+    static func spokenLength(_ text: String) -> Int? {
+        // "6+ hours" counts as 6 hours, and digit grouping is dropped
+        let plain = text.replacingOccurrences(of: "+", with: " ")
+            .replacingOccurrences(of: #"(?<=\d)[,.\x{00A0}\x{202F}'’ ](?=\d)"#, with: "", options: .regularExpression)
+        return DurationFormat.parseSpoken(plain)
     }
 }

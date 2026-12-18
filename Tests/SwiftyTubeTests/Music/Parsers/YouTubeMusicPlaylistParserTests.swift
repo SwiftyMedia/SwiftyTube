@@ -46,7 +46,7 @@ struct YouTubeMusicPlaylistParserTests {
           "straplineTextOne": { "runs": [
             { "text": "Curator", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCcurator" } } }
           ] },
-          "secondSubtitle": { "runs": [{ "text": "120 songs" }, { "text": " • " }, { "text": "6+ hours" }] },
+          "secondSubtitle": { "runs": [{ "text": "2 songs" }, { "text": " • " }, { "text": "6 minutes" }] },
           "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "art" }] } } }
         } }
         """#)
@@ -57,7 +57,7 @@ struct YouTubeMusicPlaylistParserTests {
         #expect(page.authorName == "Curator")
         #expect(page.authorBrowseId == "UCcurator")
         #expect(page.thumbnailUrl == "art")
-        #expect(page.songCount == 120)
+        #expect(page.songCount == 2)
         #expect(page.duration == 330)
         #expect(page.songs.map(\.setVideoId) == ["set-a", "set-b"])
         #expect(!page.isEditable)
@@ -144,5 +144,40 @@ struct YouTubeMusicPlaylistParserTests {
     func noHeader() {
         let page = YouTubeMusicPlaylistParser.page(firstPage: [:], rows: [])
         #expect(page == YouTubeMusicPlaylistPage())
+    }
+
+    @Test("A track with no length keeps the header length")
+    func missingTrackLength() {
+        let firstPage = playlistPage(#"""
+        { "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Mix" }] }, "secondSubtitle": { "runs": [{ "text": "2 hours" }] } } }
+        """#)
+        let rows: [[String: Any]] = [
+            ["musicResponsiveListItemRenderer": ["videoId": "x", "lengthSeconds": "60"]],
+            ["musicResponsiveListItemRenderer": ["videoId": "y"]]
+        ]
+        #expect(YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: rows).duration == 7200)
+    }
+
+    @Test("Missing tracks keep the header length")
+    func partialTracks() {
+        let firstPage = playlistPage(#"""
+        { "musicResponsiveHeaderRenderer": { "secondSubtitle": { "runs": [{ "text": "3 songs" }, { "text": " • " }, { "text": "12 minutes" }] } } }
+        """#)
+        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: [row("a", length: "3:00"), row("b", length: "4:00")])
+        #expect(page.duration == 720)
+        #expect(page.songCount == 3)
+    }
+
+    @Test("Every unit of a spoken header length counts")
+    func compoundLength() {
+        #expect(YouTubeMusicPlaylistParser.spokenLength("1 hr 23 mins") == 4980)
+        #expect(YouTubeMusicPlaylistParser.spokenLength("6+ hours") == 21600)
+        #expect(YouTubeMusicPlaylistParser.spokenLength("1,200 minutes") == 72000)
+        #expect(YouTubeMusicPlaylistParser.spokenLength("2 hours, 5 minutes") == 7500)
+        #expect(YouTubeMusicPlaylistParser.spokenLength("songs") == nil)
+        let page = YouTubeMusicPlaylistParser.page(firstPage: playlistPage(#"""
+        { "musicResponsiveHeaderRenderer": { "secondSubtitle": { "runs": [{ "text": "40 songs" }, { "text": " • " }, { "text": "1 hr 23 mins" }] } } }
+        """#), rows: [])
+        #expect(page.duration == 4980)
     }
 }

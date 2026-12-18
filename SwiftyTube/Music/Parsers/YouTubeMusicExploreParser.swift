@@ -34,8 +34,9 @@ public enum YouTubeMusicExploreParser: Sendable {
         if let shelf = section["musicShelfRenderer"] as? [String: Any] {
             let title = InnerTubeJSON.runsText(
                 InnerTubeDecode.dict(at: ["header", "musicShelfHeaderRenderer", "title"], in: shelf)
-            ) ?? "Songs"
-            return nonEmpty(title: title, kind: .rows, contents: shelf["contents"])
+            ) ?? InnerTubeJSON.runsText(shelf["title"] as? [String: Any]) ?? "Songs"
+            // Rows may sit in `content.musicShelfContentsRenderer` as well as `contents`
+            return nonEmpty(title: title, kind: .rows, contents: YouTubeMusicShelfParser.shelfItemDicts(shelf))
         }
         if let immersive = section["musicImmersiveCarouselShelfRenderer"] as? [String: Any] {
             return nonEmpty(title: "Featured", kind: .cards, contents: immersive["contents"])

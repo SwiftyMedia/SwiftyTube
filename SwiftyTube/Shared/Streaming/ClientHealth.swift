@@ -150,14 +150,18 @@ final class FailingClients: Sendable {
         }
     }
 
-    /// A URL that didn't open: a refusal is the client's doing, no answer counts once, a cancelled check not at all
+    /// A URL that didn't open: a bad URL is the client's doing, a busy or unreachable server counts once, a cancelled check not at all
     func failed(_ client: YouTubeClient, after check: StreamCheck) {
         switch check {
         case .opens: return
-        case .refused: failed(client, urlRejected: true)
+        case .refused(let status) where Self.badURLStatuses.contains(status): failed(client, urlRejected: true)
+        case .refused: failed(client)
         case .unreachable: if !Task.isCancelled { failed(client) }
         }
     }
+
+    /// Answers that condemn the URL itself (0: not a URL at all); 429 and 5xx are googlevideo's own trouble
+    static let badURLStatuses: Set<Int> = [0, 403, 404, 410]
 
     func removeAll() {
         health.withLock { $0.removeAll() }

@@ -65,24 +65,10 @@ public struct SabrAudioStream: Sendable {
         return URLSession(configuration: config)
     }()
 
-    /// Streams to the end of the track, awaiting `onChunk` for each chunk in order
+    /// Streams to the end of the track, awaiting `onChunk` for each chunk in order: no request goes out while it runs.
+    /// An error it throws stops the stream and comes back unchanged, never retried
     public func run(_ onChunk: (SabrChunk) async throws -> Void) async throws {
         try await SabrStreamSession(self).run(onChunk)
-    }
-
-    /// The chunks as an async sequence; ending iteration stops the stream
-    public func chunks() -> AsyncThrowingStream<SabrChunk, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    try await run { continuation.yield($0) }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
     }
 }
 
@@ -243,9 +229,10 @@ final class SabrStreamSession {
     var retryWithToken = false
     var streamingURL = ""
     var playerTimeMs: Int64
-    var initialized = false
     var initialization: SabrFormatInitialization?
     var initSegmentEmitted = false
+    /// End of the last delivered chunk's bytes; nil when it carried no byte offset
+    var deliveredRangeEnd: Int64?
     var playbackCookie: [UInt8]?
     var targetAudioReadaheadMs: Int64 = 0
     var minAudioReadaheadMs: Int64 = 0
@@ -296,6 +283,9 @@ final class SabrStreamSession {
         latePoToken = stream.bootstrap.poToken == nil ? stream.latePoToken.map { SabrLatePoToken(provider: $0) } : nil
     }
 
+    /// Reported to googlevideo only once the caller has the init segment, so a retry never skips one it lacks
+    var initialized: Bool { initialization != nil && initSegmentEmitted }
+
     var expectedDurationMs: Int64 {
         if let duration = initialization?.durationMs, duration > 0 { return duration }
         return bootstrap.durationMs
@@ -312,7 +302,26 @@ final class SabrStreamSession {
         return sequence >= first && sequence <= last
     }
 
+    /// An error from the caller's `onChunk`, kept apart from transfer failures so it is never retried
+    private struct CallbackFailure: Error {
+        let error: Error
+    }
+
     func run(_ onChunk: (SabrChunk) async throws -> Void) async throws {
+        do {
+            try await stream { chunk in
+                do {
+                    try await onChunk(chunk)
+                } catch {
+                    throw CallbackFailure(error: error)
+                }
+            }
+        } catch let failure as CallbackFailure {
+            throw failure.error
+        }
+    }
+
+    private func stream(_ onChunk: (SabrChunk) async throws -> Void) async throws {
         guard SabrBootstrap.isAllowedStreamingURL(bootstrap.serverAbrStreamingUrl) else {
             throw SabrError("SABR streaming URL is not an HTTPS googlevideo endpoint")
         }
@@ -564,6 +573,8 @@ final class SabrStreamSession {
             return nil
         } catch {
             body.cancel()
+            // The caller's own error goes back as it is, even a URLError
+            if error is CallbackFailure { throw error }
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             guard Self.isTransport(error) else { throw error }
             return error

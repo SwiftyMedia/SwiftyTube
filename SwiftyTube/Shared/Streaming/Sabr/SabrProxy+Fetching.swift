@@ -105,6 +105,8 @@ extension SabrProxy {
             throw SabrError("SABR audio has no known length")
         }
         track.layout = Layout(initData: initData, totalLength: total, index: index)
+        track.initDeadline?.cancel()
+        track.initDeadline = nil
         let first = index?.entries.first?.byteStart
         SwiftyTubeLog.debug(
             "SABR proxy: init \(initData.count) bytes, index \(index?.entries.count ?? 0) entries from byte \(first ?? -1), length \(total)"
@@ -211,7 +213,7 @@ extension SabrProxy {
             reader.position = position
             reader.attempts = 0
         }
-        if let fetcher = track.fetchers.values.first(where: { serves($0, position) }) {
+        if let fetcher = track.fetchers.values.first(where: { Self.serves($0, position, window: settings.fetchWindowBytes) }) {
             fetcher.lastUsed = .now
             if fetcher.demand < position {
                 fetcher.demand = position
@@ -231,12 +233,22 @@ extension SabrProxy {
         track.readers[readerId] = reader
     }
 
-    /// A running fetcher brings `position` soon if the byte lies just past its progress
-    private func serves(_ fetcher: Fetcher, _ position: Int64) -> Bool {
+    /// A running fetcher brings `position` soon if the byte lies just past its progress; the window ends at `Int64.max`,
+    /// since a server-given length can reach it
+    static func serves(_ fetcher: Fetcher, _ position: Int64, window: Int64) -> Bool {
         if let first = fetcher.firstByte, let frontier = fetcher.frontier {
-            return first <= position && frontier <= position && position <= frontier + settings.fetchWindowBytes
+            return first <= position && frontier <= position && position <= frontier.saturatingAdd(window)
         }
-        return fetcher.expectedStart <= position && position <= fetcher.targetByte + settings.fetchWindowBytes
+        return fetcher.expectedStart <= position && position <= fetcher.targetByte.saturatingAdd(window)
+    }
+}
+
+extension Int64 {
+    /// The sum, held at the bounds instead of overflowing
+    func saturatingAdd(_ other: Int64) -> Int64 {
+        let (sum, overflow) = addingReportingOverflow(other)
+        guard overflow else { return sum }
+        return other > 0 ? .max : .min
     }
 }
 

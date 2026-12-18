@@ -114,9 +114,10 @@ public struct SabrBootstrap: Sendable {
 
         // One by one, so a null or malformed entry drops only itself
         let formats = ((streaming["adaptiveFormats"] as? [Any]) ?? []).compactMap { ($0 as? [String: Any]).flatMap(decodeFormat) }
+        // The proxy sends the MIME type as a header, so one with a line break could add header lines
         let candidates = formats.filter { format in
             let mime = format.mimeType?.lowercased() ?? ""
-            return format.isAudioOnly && (mime.hasPrefix("audio/webm") || mime.hasPrefix("audio/mp4"))
+            return format.isAudioOnly && (mime.hasPrefix("audio/webm") || mime.hasPrefix("audio/mp4")) && isPlainHeaderValue(mime)
                 && (format.itag ?? 0) > 0 && lastModified(format) > 0
                 && (approxDuration(format) ?? lengthMs ?? 0) > 0
         }
@@ -185,6 +186,11 @@ public struct SabrBootstrap: Sendable {
               components.percentEncodedPath == "/videoplayback",
               components.user == nil, components.password == nil else { return false }
         return true
+    }
+
+    /// Printable ASCII only, so it cannot end a header line or start another
+    static func isPlainHeaderValue(_ value: String) -> Bool {
+        value.utf8.allSatisfy { (0x20 ... 0x7E).contains($0) }
     }
 
     static func origin(forClientName name: String) -> String? {

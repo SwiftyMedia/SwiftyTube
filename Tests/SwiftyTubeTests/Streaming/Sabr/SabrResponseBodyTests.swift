@@ -83,6 +83,68 @@ struct SabrResponseBodyTests {
         #expect(error is CancellationError)
     }
 
+    @Test("Once cancelled, a body hands out no data: what was queued is dropped and what comes later is ignored")
+    func noDataAfterCancel() async throws {
+        let session = SabrStub.makeSession()
+        let task = session.dataTask(with: try #require(URL(string: "https://rr1---sn-body.googlevideo.com/videoplayback")))
+        defer { task.cancel() }
+
+        let queued = SabrResponseBody(maxQueuedBytes: 1024)
+        queued.urlSession(session, dataTask: task, didReceive: Data([1, 2, 3]))
+        queued.cancel()
+        queued.urlSession(session, dataTask: task, didReceive: Data([4, 5]))
+        queued.urlSession(session, task: task, didCompleteWithError: nil)
+        guard case .failure(let error) = await queued.next() else {
+            Issue.record("Expected the cancellation")
+            return
+        }
+        #expect(error is CancellationError)
+
+        // A reader waiting before the cancel, or arriving after it, gets the failure rather than the data that follows
+        let waited = SabrResponseBody(maxQueuedBytes: 1024)
+        let reading = Task { await waited.next() }
+        waited.cancel()
+        waited.urlSession(session, dataTask: task, didReceive: Data([6]))
+        guard case .failure(let waitedError) = await reading.value else {
+            Issue.record("Expected the cancellation")
+            return
+        }
+        #expect(waitedError is CancellationError)
+    }
+
+    /// Records the tasks a session creates, which `allTasks` leaves out until they are resumed
+    private final class TaskRecorder: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        let created = TestGate()
+        private let lock = NSLock()
+        private var recorded: [URLSessionTask] = []
+
+        var tasks: [URLSessionTask] { lock.withLock { recorded } }
+
+        func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+            lock.withLock { recorded.append(task) }
+            created.open()
+        }
+    }
+
+    @Test("A body cancelled before its request starts cancels the task it made instead of leaving it suspended")
+    func cancelledBeforeStart() async throws {
+        let recorder = TaskRecorder()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SabrStub.self]
+        let session = URLSession(configuration: config, delegate: recorder, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: try #require(URL(string: "https://rr1---sn-body.googlevideo.com/videoplayback")))
+        request.httpMethod = "POST"
+        let opening = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await SabrResponseBody.open(request, session: session)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await opening.value }
+        #expect(await recorder.created.wait())
+        let task = try #require(recorder.tasks.first)
+        #expect(task.state != .suspended)
+    }
+
     @Test("Data past the queue budget cancels the transfer with a SABR error and is not kept")
     func queueBudget() async throws {
         let pieces = (1 ... 3).map { [UInt8](repeating: UInt8($0), count: 6) }

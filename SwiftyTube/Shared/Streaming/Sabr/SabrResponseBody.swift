@@ -30,7 +30,7 @@ final class SabrResponseBody: NSObject, URLSessionDataDelegate, @unchecked Senda
     private var waiter: (id: Int, continuation: CheckedContinuation<Piece, Never>)?
     private var nextWaiterId = 0
 
-    private init(maxQueuedBytes: Int) {
+    init(maxQueuedBytes: Int) {
         self.maxQueuedBytes = maxQueuedBytes
     }
 
@@ -51,7 +51,12 @@ final class SabrResponseBody: NSObject, URLSessionDataDelegate, @unchecked Senda
                     return body.cancelled
                 }
                 if wasCancelled {
-                    body.lock.withLock { body.responseContinuation = nil }
+                    // Never started, but the task holds the body as its delegate until it is cancelled
+                    body.lock.withLock {
+                        body.responseContinuation = nil
+                        body.task = nil
+                    }
+                    task.cancel()
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -113,13 +118,19 @@ final class SabrResponseBody: NSObject, URLSessionDataDelegate, @unchecked Senda
         }
     }
 
-    /// Stops the transfer; a pending `next` gets `.failure`
+    /// Stops the transfer: queued data is dropped, and a pending or later `next` gets `.failure`
     func cancel() {
-        let task = lock.withLock {
+        let (task, waiting) = lock.withLock {
             cancelled = true
-            return self.task
+            pieces = []
+            queuedBytes = 0
+            // An earlier failure, such as the over-budget one, stands
+            if finished == nil { finished = .failure(CancellationError()) }
+            defer { waiter = nil }
+            return (self.task, waiter?.continuation)
         }
         task?.cancel()
+        waiting?.resume(returning: .failure(CancellationError()))
     }
 
     private func resumeWaiter(_ piece: Piece, id: Int? = nil) {

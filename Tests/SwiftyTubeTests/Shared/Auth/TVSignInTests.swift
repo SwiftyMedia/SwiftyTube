@@ -47,7 +47,12 @@ private final class OAuthStub: URLProtocol, @unchecked Sendable {
             Self.sent.append(body)
             return Self.replies.isEmpty ? "{}" : Self.replies.removeFirst()
         }
-        let status = reply.contains(#""error""#) ? 428 : 200
+        // "!lost" drops the connection
+        if reply == "!lost" {
+            client.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
+        let status = reply.hasPrefix("<") ? 503 : reply.contains(#""error""#) ? 428 : 200
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client.urlProtocol(self, didLoad: Data(reply.utf8))
@@ -88,6 +93,34 @@ struct TVSignInTests {
         #expect(bodies.first?["scope"] as? String == TVSignIn.scope)
         #expect(bodies.last?["code"] as? String == "dev-1")
         #expect(bodies.last?["grant_type"] as? String == "http://oauth.net/grant_type/device/1.0")
+    }
+
+    @Test("Hostile intervals and lifetimes are kept in range instead of trapping")
+    func hostileNumbers() async throws {
+        #expect(TVSignIn.seconds(1e300, default: 5, in: 1 ... 60) == 60)
+        #expect(TVSignIn.seconds(-3, default: 5, in: 1 ... 60) == 1)
+        #expect(TVSignIn.seconds("inf", default: 5, in: 1 ... 60) == 5)
+        #expect(TVSignIn.seconds("nan", default: 5, in: 1 ... 60) == 5)
+        #expect(TVSignIn.seconds(nil, default: 5, in: 1 ... 60) == 5)
+
+        OAuthStub.reset([#"{"device_code":"d","user_code":"U","verification_url":"https://www.google.com/device","expires_in":1e300,"interval":1e300}"#])
+        let deviceCode = try await signIn().requestCode()
+        #expect(deviceCode.interval == .seconds(60))
+        #expect(deviceCode.expiresAt.timeIntervalSinceNow <= 86400)
+    }
+
+    @Test("A dropped connection or an error page while waiting doesn't lose an approved code")
+    func transientPollFailures() async throws {
+        OAuthStub.reset([
+            code,
+            "!lost",
+            "<html>Service Unavailable</html>",
+            #"{"access_token":"at-2","refresh_token":"rt-2","expires_in":3599,"token_type":"Bearer"}"#
+        ])
+        let signIn = signIn()
+        let deviceCode = try await signIn.requestCode()
+        let tokens = try await signIn.waitForTokens(deviceCode)
+        #expect(tokens.accessToken == "at-2")
     }
 
     @Test("A declined or expired code stops the wait")

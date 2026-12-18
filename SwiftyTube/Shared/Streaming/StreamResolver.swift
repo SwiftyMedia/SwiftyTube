@@ -79,6 +79,8 @@ public struct StreamResolveProviders: Sendable {
     public var prepare: (@Sendable () async -> Void)?
     /// A current TV sign-in access token, or nil when signed out; see `StreamFallback.resolveFirstValid`
     public var tvAccessToken: (@Sendable () async -> String?)?
+    /// Where SABR streams are served from; tests swap in their own
+    var sabrProxy: SabrProxy = .shared
 
     public init(
         signatureTimestamp: (@Sendable () async -> Int?)? = nil,

@@ -299,6 +299,8 @@ final class FakeSabrServer: @unchecked Sendable {
         case protection(status: Int)
         case error
         case backoff(Int64)
+        /// The format's metadata without its init segment or any media
+        case metadataOnly
     }
 
     let file: SabrTestFile
@@ -310,7 +312,8 @@ final class FakeSabrServer: @unchecked Sendable {
     private let lock = NSLock()
     private var scripts: [Script]
     private var seen: [SabrSeenRequest] = []
-    private var requestWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var requestWaiters: [Int: (count: Int, continuation: CheckedContinuation<Void, Error>)] = [:]
+    private var nextWaiterId = 0
     private var cookieCounter = 0
 
     init(file: SabrTestFile, host: String = "rr\(UInt32.random(in: 1 ... 999_999))---sn-test.googlevideo.com", scripts: [Script] = []) {
@@ -336,27 +339,55 @@ final class FakeSabrServer: @unchecked Sendable {
 
     var requests: [SabrSeenRequest] { lock.withLock { seen } }
 
-    /// Returns once `count` requests have arrived
-    func waitForRequests(_ count: Int) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let arrived = lock.withLock {
-                if seen.count >= count { return true }
-                requestWaiters.append((count, continuation))
-                return false
-            }
-            if arrived { continuation.resume() }
+    /// Scripts for the requests still to come
+    func enqueue(_ more: Script...) {
+        lock.withLock { scripts += more }
+    }
+
+    struct WaitTimedOut: Error {}
+
+    /// Returns once `count` requests have arrived; throws `WaitTimedOut` after `timeout`, or `CancellationError`
+    func waitForRequests(_ count: Int, timeout: Duration = .seconds(10)) async throws {
+        let id = lock.withLock {
+            nextWaiterId += 1
+            return nextWaiterId
         }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let ready: Result<Void, Error>? = lock.withLock {
+                    if seen.count >= count { return .success(()) }
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    requestWaiters[id] = (count, continuation)
+                    return nil
+                }
+                if let ready {
+                    continuation.resume(with: ready)
+                    return
+                }
+                Task { [weak self] in
+                    try? await Task.sleep(for: timeout)
+                    self?.failWaiter(id, WaitTimedOut())
+                }
+            }
+        } onCancel: {
+            failWaiter(id, CancellationError())
+        }
+    }
+
+    /// Removed under the lock that signals arrivals, so a waiter is resumed exactly once
+    private func failWaiter(_ id: Int, _ error: Error) {
+        lock.withLock { requestWaiters.removeValue(forKey: id) }?.continuation.resume(throwing: error)
     }
 
     private func reply(_ request: URLRequest, _ body: Data) -> SabrStub.Reply {
         guard let url = request.url, let seenRequest = try? Self.parse(body, url: url, headers: request.allHTTPHeaderFields ?? [:], itag: itag) else {
             return SabrStub.Reply(status: 400)
         }
-        let (script, arrived) = lock.withLock { () -> (Script, [CheckedContinuation<Void, Never>]) in
+        let (script, arrived) = lock.withLock { () -> (Script, [CheckedContinuation<Void, Error>]) in
             seen.append(seenRequest)
             let count = seen.count
-            let arrived = requestWaiters.filter { $0.count <= count }.map(\.continuation)
-            requestWaiters.removeAll { $0.count <= count }
+            let ids = requestWaiters.filter { $0.value.count <= count }.map(\.key)
+            let arrived = ids.compactMap { requestWaiters.removeValue(forKey: $0)?.continuation }
             return (scripts.isEmpty ? .normal : scripts.removeFirst(), arrived)
         }
         for waiter in arrived { waiter.resume() }
@@ -381,6 +412,9 @@ final class FakeSabrServer: @unchecked Sendable {
                 $0.int32(2, 3)
             })
             return SabrStub.Reply(pieces: UmpWriter.split(parts))
+        case .metadataOnly:
+            parts += formatMetadata() + policy(backoff: 0)
+            return SabrStub.Reply(pieces: UmpWriter.split(parts))
         case .backoff(let ms):
             parts += media(for: seenRequest) + policy(backoff: ms)
         case .normal:
@@ -397,16 +431,8 @@ final class FakeSabrServer: @unchecked Sendable {
             parts += UmpWriter.part(UmpPartType.streamProtectionStatus, ProtoWriter.build { $0.int32(1, 1) })
         }
         if !request.initializedItags.contains(itag) {
-            parts += UmpWriter.part(UmpPartType.formatInitializationMetadata, ProtoWriter.build { meta in
-                meta.message(2) { format in
-                    format.int32(1, itag)
-                    format.int64(2, SabrFixture.lastModified)
-                    format.string(3, SabrFixture.audioXtags)
-                }
-                meta.int64(3, file.durationMs)
-                meta.int32(4, file.segments.count)
-            })
-            parts += segmentParts(headerId: headerId, Piece(sequence: nil, start: 0, data: file.initData, startMs: 0, durationMs: 0))
+            parts += formatMetadata()
+            parts += segmentParts(headerId: headerId, initPiece)
             headerId += 1
             // A video segment for the discard format, which must be ignored
             let video = Piece(sequence: 1, start: 0, data: [9, 9, 9], startMs: 0, durationMs: 5000, itag: SabrFixture.videoItag)
@@ -435,6 +461,22 @@ final class FakeSabrServer: @unchecked Sendable {
             parts += UmpWriter.part(UmpPartType.endOfTrack, [])
         }
         return parts
+    }
+
+    private func formatMetadata() -> [UInt8] {
+        UmpWriter.part(UmpPartType.formatInitializationMetadata, ProtoWriter.build { meta in
+            meta.message(2) { format in
+                format.int32(1, itag)
+                format.int64(2, SabrFixture.lastModified)
+                format.string(3, SabrFixture.audioXtags)
+            }
+            meta.int64(3, file.durationMs)
+            meta.int32(4, file.segments.count)
+        })
+    }
+
+    private var initPiece: Piece {
+        Piece(sequence: nil, start: 0, data: file.initData, startMs: 0, durationMs: 0)
     }
 
     private func policy(backoff: Int64) -> [UInt8] {

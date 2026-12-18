@@ -244,4 +244,37 @@ struct YouTubeMusicItemParserTests {
         #expect(song.videoId == "v3")
         #expect(song.title == "Unknown")
     }
+
+    @Test("List row credits: album links and second artists are never mixed up")
+    func listRowCredits() throws {
+        func song(_ subtitleRuns: String, title: String = #"{ "text": "Track" }"#) throws -> YouTubeMusicSong {
+            try #require(YouTubeMusicItemParser.song(itemJSON(#"""
+            { "videoId": "r1", "flexColumns": [
+              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [\#(title)] } } },
+              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [\#(subtitleRuns)] } } }
+            ] }
+            """#)))
+        }
+        let linked = try song(#"""
+        { "text": "Band", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCband" } } }, { "text": " • " },
+        { "text": "LP", "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_lp" } } }
+        """#)
+        #expect(linked.artists == [ArtistCredit(name: "Band", browseId: "UCband")])
+        #expect(linked.album == "LP")
+        #expect(linked.albumId == "MPREb_lp")
+
+        let duo = try song(#"{ "text": "Song" }, { "text": " • " }, { "text": "Artist A" }, { "text": " & " }, { "text": "Artist B" }"#)
+        #expect(duo.artists.map(\.name) == ["Artist A", "Artist B"])
+        #expect(duo.album == nil)
+
+        let plain = try song(#"{ "text": "Singer" }, { "text": " • " }, { "text": "Record" }, { "text": " • " }, { "text": "3:21" }"#)
+        #expect(plain.artists.map(\.name) == ["Singer"])
+        #expect(plain.album == "Record")
+
+        let video = try song(#"{ "text": "Video" }, { "text": " • " }, { "text": "Singer" }, { "text": " • " }, { "text": "12M views" }"#)
+        #expect(video.album == nil)
+
+        let split = try song(#"{ "text": "Singer" }"#, title: #"{ "text": "Part " }, { "text": "Two" }"#)
+        #expect(split.title == "Part Two")
+    }
 }

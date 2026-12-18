@@ -194,6 +194,39 @@ struct SabrBootstrapTests {
         #expect(try pick(#"{"itag": 160, "width": 256, "height": 144}"#)?.itag == 251)
     }
 
+    @Test("An audio MIME type with a line break or other control character is never a candidate")
+    func mimeWithControlCharacters() throws {
+        for injected in ["audio/webm\r\nX-Injected: 1; codecs=\"opus\"", "audio/webm\n; codecs=\"opus\"", "audio/webm\u{0}; codecs=\"opus\""] {
+            let opusInjected = try Self.fixture { formats in
+                formats = formats.map { entry in
+                    guard var format = entry as? [String: Any], format["itag"] as? Int == 251 else { return entry }
+                    format["mimeType"] = injected
+                    return format
+                }
+            }
+            // Every Opus copy is out, so AAC is chosen
+            let bootstrap = try #require(SabrBootstrap.from(playerResponse: opusInjected, client: .webRemix))
+            #expect(bootstrap.audioFormat.itag == 140)
+            #expect(SabrBootstrap.isPlainHeaderValue(bootstrap.audioFormat.mimeType))
+            // Even when asked for by itag
+            let preferred = try Self.format(#"{"itag": 251}"#)
+            #expect(SabrBootstrap.from(playerResponse: opusInjected, client: .webRemix, preferredFormat: preferred)?.audioFormat.itag == 140)
+
+            let onlyInjected = try Self.fixture { formats in
+                formats = formats.compactMap { $0 as? [String: Any] }.filter { $0["itag"] as? Int != 140 }.map { format in
+                    var format = format
+                    if format["itag"] as? Int == 251 { format["mimeType"] = injected }
+                    return format
+                }
+            }
+            #expect(SabrBootstrap.from(playerResponse: onlyInjected, client: .webRemix) == nil)
+        }
+        #expect(SabrBootstrap.isPlainHeaderValue("audio/mp4; codecs=\"mp4a.40.2\""))
+        #expect(!SabrBootstrap.isPlainHeaderValue("audio/webm\u{7F}"))
+        #expect(!SabrBootstrap.isPlainHeaderValue("audio/webm\t"))
+        #expect(!SabrBootstrap.isPlainHeaderValue("audio/wébm"))
+    }
+
     @Test("No SABR URL, no ustreamer config, or a URL off googlevideo gives nil")
     func rejections() throws {
         var noURL = try Self.fixture()

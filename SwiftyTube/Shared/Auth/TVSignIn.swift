@@ -83,8 +83,8 @@ public struct TVSignIn: Sendable {
             userCode: userCode,
             verificationURL: verification,
             deviceCode: deviceCode,
-            interval: .seconds(max(Self.number(reply["interval"]) ?? 5, 1)),
-            expiresAt: Date().addingTimeInterval(Self.number(reply["expires_in"]) ?? 1800)
+            interval: .seconds(Self.seconds(reply["interval"], default: 5, in: 1 ... 60)),
+            expiresAt: Date().addingTimeInterval(Self.seconds(reply["expires_in"], default: 1800, in: 1 ... 86400))
         )
     }
 
@@ -93,12 +93,22 @@ public struct TVSignIn: Sendable {
         var interval = code.interval
         while Date() < code.expiresAt {
             try await sleep(interval)
-            let reply = try await post(Self.tokenURL, [
-                "client_id": Self.clientId,
-                "client_secret": Self.clientSecret,
-                "code": code.deviceCode,
-                "grant_type": "http://oauth.net/grant_type/device/1.0"
-            ])
+            let reply: [String: Any]
+            do {
+                reply = try await post(Self.tokenURL, [
+                    "client_id": Self.clientId,
+                    "client_secret": Self.clientSecret,
+                    "code": code.deviceCode,
+                    "grant_type": "http://oauth.net/grant_type/device/1.0"
+                ])
+            } catch let error as URLError where error.code != .cancelled {
+                // A connection dropped while the user was away isn't their answer; ask again next round
+                SwiftyTubeLog.debug("TV sign-in poll failed (\(error.code.rawValue)), asking again")
+                continue
+            } catch Failure.unexpected(Self.unreadableReply) {
+                // Nor is an error page from an outage
+                continue
+            }
             switch reply["error"] as? String {
             case nil: return try Self.tokens(from: reply, keeping: nil)
             case "authorization_pending": continue
@@ -144,21 +154,27 @@ public struct TVSignIn: Sendable {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, _) = try await session.data(for: request)
         // Google answers OAuth errors with a 4xx and a JSON body, so the body decides
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw Failure.unexpected("unreadable reply")
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw Failure.unexpected(Self.unreadableReply)
         }
         return json
     }
+
+    private static let unreadableReply = "unreadable reply"
 
     private static func tokens(from reply: [String: Any], keeping refreshToken: String?) throws -> Tokens {
         guard let access = reply["access_token"] as? String, !access.isEmpty,
               let refresh = reply["refresh_token"] as? String ?? refreshToken else {
             throw Failure.unexpected("no token")
         }
-        return Tokens(accessToken: access, refreshToken: refresh, expiresAt: Date().addingTimeInterval(number(reply["expires_in"]) ?? 3600))
+        let lifetime = seconds(reply["expires_in"], default: 3600, in: 0 ... 86400)
+        return Tokens(accessToken: access, refreshToken: refresh, expiresAt: Date().addingTimeInterval(lifetime))
     }
 
-    private static func number(_ value: Any?) -> Double? {
-        (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap(Double.init)
+    /// Seconds from a reply, kept inside `range`; `fallback` when absent, not a number or not finite
+    static func seconds(_ value: Any?, default fallback: Double, in range: ClosedRange<Double>) -> Double {
+        guard let number = (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap(Double.init),
+              number.isFinite else { return fallback }
+        return min(max(number, range.lowerBound), range.upperBound)
     }
 }

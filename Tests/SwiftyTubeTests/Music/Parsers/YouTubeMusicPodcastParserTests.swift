@@ -152,4 +152,39 @@ struct YouTubeMusicPodcastParserTests {
         #expect(page.isSubscribed)
         #expect(page.episodes.isEmpty)
     }
+
+    @Test("The author repeated in the subtitle leaves room for the real blurb")
+    func repeatedAuthor() {
+        let json = podcastJSON(#"""
+        { "header": { "musicDetailHeaderRenderer": {
+          "title": { "runs": [{ "text": "Talk" }] },
+          "straplineTextOne": { "runs": [{ "text": "Host Network" }] },
+          "subtitle": { "runs": [{ "text": "Host Network" }] }
+        } },
+          "microformat": { "microformatDataRenderer": { "description": "Weekly conversations about history" } } }
+        """#)
+        let page = YouTubeMusicPodcastParser.page(in: json)
+        #expect(page.author == "Host Network")
+        #expect(page.descriptionText == "Weekly conversations about history")
+    }
+
+    @Test("The next page token comes from the episode shelf, old or new shape")
+    func continuation() {
+        let old = podcastJSON(#"""
+        { "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+          { "musicShelfRenderer": { "contents": [], "continuations": [{ "nextContinuationData": { "continuation": "old-token" } }] } }
+        ] } } } }] } } }
+        """#)
+        #expect(YouTubeMusicPodcastParser.page(in: old).continuation == "old-token")
+
+        let new = podcastJSON(#"""
+        { "contents": { "twoColumnBrowseResultsRenderer": { "secondaryContents": { "sectionListRenderer": { "contents": [
+          { "musicShelfRenderer": { "contents": [
+            { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "new-token" } } } }
+          ] } }
+        ] } } } } }
+        """#)
+        #expect(YouTubeMusicPodcastParser.page(in: new).continuation == "new-token")
+        #expect(YouTubeMusicPodcastParser.page(in: [:]).continuation == nil)
+    }
 }

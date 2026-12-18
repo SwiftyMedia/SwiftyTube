@@ -14,7 +14,7 @@ import Testing
 /// which clients were asked, in order.
 private final class StubClients: URLProtocol, @unchecked Sendable {
     enum Answer {
-        case rateLimited, retired, playable
+        case rateLimited, retired, playable, hls, garbage
     }
 
     private static let lock = NSLock()
@@ -42,6 +42,11 @@ private final class StubClients: URLProtocol, @unchecked Sendable {
     private static let rateLimited = Data("""
     {"playabilityStatus":{"status":"UNPLAYABLE","reason":"This content isn\u{2019}t available, try again later."}}
     """.utf8)
+    private static let hls = Data("""
+    {"playabilityStatus":{"status":"OK"},
+     "streamingData":{"expiresInSeconds":"21540","hlsManifestUrl":"https://stub.googlevideo.test/manifest.m3u8"},
+     "videoDetails":{"videoId":"abcdefghijk","title":"t","author":"a","lengthSeconds":"200"}}
+    """.utf8)
     private static let retired = Data("""
     {"playabilityStatus":{"status":"ERROR","reason":"YouTube is no longer supported in this application or device."}}
     """.utf8)
@@ -61,6 +66,8 @@ private final class StubClients: URLProtocol, @unchecked Sendable {
         switch answer {
         case .rateLimited: body = Self.rateLimited
         case .retired: body = Self.retired
+        case .hls: body = Self.hls
+        case .garbage: body = Data("not json".utf8)
         case .playable, nil: body = Self.playable
         }
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
@@ -253,6 +260,29 @@ struct ClientHealthTests {
         StubRange.reset(status: 206)
         _ = try await StreamFallback.resolveFirstValid(trusting, using: other, cache: StreamCache())
         #expect(StubRange.count == 1)
+    }
+
+    @Test("An HLS answer counts as the client working, so failures either side of it aren't in a row")
+    func hlsClearsFailures() async throws {
+        let innerTube = makeClient()
+        let request = StreamResolveRequest(
+            videoId: "abcdefghijk",
+            chain: [FallbackClient(client: .visionOS, skipValidation: true)],
+            policy: Self.policy
+        )
+        StubClients.reset(["VISIONOS": .garbage])
+        _ = try? await StreamFallback.resolveVideoStream(request, using: innerTube)
+        StubClients.reset(["VISIONOS": .hls])
+        let stream = try await StreamFallback.resolveVideoStream(request, using: innerTube)
+        guard case .hls(let manifest) = stream.stream else {
+            Issue.record("Expected HLS, got \(stream.stream)")
+            return
+        }
+        #expect(manifest == "https://stub.googlevideo.test/manifest.m3u8")
+        StubClients.reset(["VISIONOS": .garbage])
+        _ = try? await StreamFallback.resolveVideoStream(request, using: innerTube)
+        let failing = await innerTube.failingClients
+        #expect(!failing.isCoolingDown(.visionOS))
     }
 
     @Test("Video resolution skips the other direct clients after a rate-limit answer too")

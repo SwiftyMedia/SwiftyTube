@@ -190,7 +190,6 @@ extension YouTubeMusicItemParser {
     private static func listSong(_ renderer: [String: Any], flexColumns: [[String: Any]], videoId: String) -> YouTubeMusicSong {
         let runs = flexTextRuns(flexColumns, index: 1)
         let segments = splitRunsBySeparator(runs)
-        var artists: [ArtistCredit] = []
         var album: String?
         var albumId: String?
 
@@ -203,25 +202,17 @@ extension YouTubeMusicItemParser {
             albumId = browseId
         }
 
-        if !segments.isEmpty {
-            let artistSegments = segments.drop { seg in seg.allSatisfy { !ArtistCredits.isArtistName($0) } }
-            let credits = ArtistCredits.parse(runs: runs)
-            func credit(for rawText: String) -> ArtistCredit {
-                let cleaned = ArtistCredits.cleanedName(rawText)
-                return ArtistCredit(name: cleaned, browseId: credits.first { $0.name == cleaned }?.browseId)
-            }
-            if artistSegments.isEmpty {
-                artists = segments[0].filter { ArtistCredits.isArtistName($0) }.map(credit(for:))
-                if album == nil && segments.count > 1 {
-                    album = segments[1].first
-                }
-            } else {
-                for seg in artistSegments {
-                    artists.append(contentsOf: seg.filter { ArtistCredits.isArtistName($0) }.map(credit(for:)))
-                }
-                if album == nil {
-                    album = artistSegments.dropFirst().first?.first
-                }
+        // "Song • A & B • Album • 3:21": the first group that credits anyone is the artists
+        let groups = dotGroups(runs)
+        let creditGroup = groups.firstIndex { !ArtistCredits.parse(runs: $0).isEmpty }
+        let artists = creditGroup.map { ArtistCredits.parse(runs: groups[$0]) } ?? []
+        if album == nil {
+            if let link = runs.first(where: { albumLink(in: $0) != nil }) {
+                album = (link["text"] as? String)?.trimmingCharacters(in: .whitespaces)
+                albumId = albumLink(in: link)
+            } else if let creditGroup, groups.indices.contains(creditGroup + 1),
+                      let name = plainAlbumName(groups[creditGroup + 1]) {
+                album = name
             }
         }
         let stats = itemStats(from: segments)
@@ -382,18 +373,54 @@ extension YouTubeMusicItemParser {
         return InnerTubeJSON.lastThumbnailURL(thumbnail["thumbnails"] as? [[String: Any]])
     }
 
-    /// First run text of a flex column
+    /// Whole text of a flex column, every run joined
     static func flexText(_ flexColumns: [[String: Any]], index: Int) -> String? {
-        flexTextRuns(flexColumns, index: index).first?["text"] as? String
+        InnerTubeJSON.runsText(flexColumnText(flexColumns, index: index))
     }
 
     /// Runs of a flex column, empty when absent
     static func flexTextRuns(_ flexColumns: [[String: Any]], index: Int) -> [[String: Any]] {
-        guard index < flexColumns.count else { return [] }
+        (flexColumnText(flexColumns, index: index)?["runs"] as? [[String: Any]]) ?? []
+    }
+
+    private static func flexColumnText(_ flexColumns: [[String: Any]], index: Int) -> [String: Any]? {
+        guard flexColumns.indices.contains(index) else { return nil }
         let column = flexColumns[index]
         let renderer = (column["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any])
             ?? (column["musicResponsiveListItemColumnRenderer"] as? [String: Any])
-        return ((renderer?["text"] as? [String: Any])?["runs"] as? [[String: Any]]) ?? []
+        return renderer?["text"] as? [String: Any]
+    }
+
+    /// Runs between "•" separators, blank runs dropped
+    static func dotGroups(_ runs: [[String: Any]]) -> [[[String: Any]]] {
+        var groups: [[[String: Any]]] = [[]]
+        for run in runs {
+            let trimmed = ((run["text"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+            if trimmed == "•" || trimmed == "·" {
+                groups.append([])
+            } else if !trimmed.isEmpty {
+                groups[groups.count - 1].append(run)
+            }
+        }
+        return groups.filter { !$0.isEmpty }
+    }
+
+    /// The album browse id a run links to, if it links an album
+    private static func albumLink(in run: [String: Any]) -> String? {
+        guard let browseId = InnerTubeDecode.string(at: ["navigationEndpoint", "browseEndpoint", "browseId"], in: run) else { return nil }
+        let pageType = InnerTubeDecode.string(
+            at: ["navigationEndpoint", "browseEndpoint", "browseEndpointContextSupportedConfigs", "browseEndpointContextMusicConfig", "pageType"],
+            in: run
+        )
+        return browseId.hasPrefix("MPREb_") || pageType == "MUSIC_PAGE_TYPE_ALBUM" ? browseId : nil
+    }
+
+    /// An unlinked album name: one plain run that isn't a count, year or length
+    private static func plainAlbumName(_ group: [[String: Any]]) -> String? {
+        guard group.count == 1, group[0]["navigationEndpoint"] == nil,
+              let text = (group[0]["text"] as? String)?.trimmingCharacters(in: .whitespaces),
+              ArtistCredits.isArtistName(text), DurationFormat.parseSpoken(text) == nil else { return nil }
+        return text
     }
 
     /// Trimmed run texts grouped between credit separators

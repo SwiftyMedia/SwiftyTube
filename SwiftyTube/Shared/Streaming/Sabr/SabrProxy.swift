@@ -7,6 +7,7 @@
 
 import Foundation
 import Network
+import os
 
 /// Serves SABR audio to a local player such as mpv as one ordinary file on 127.0.0.1, with its full
 /// `Content-Length` and Range support, so the player can seek anywhere. A Range request becomes SABR
@@ -76,6 +77,8 @@ public actor SabrProxy {
         var layout: Layout?
         /// Why the init segment never came
         var failure: Error?
+        /// Fails the track if its init segment is late; armed on every start
+        var initDeadline: Task<Void, Never>?
         var cache: SabrByteCache
         var fetchers: [Int: Fetcher] = [:]
         var readers: [Int: Reader] = [:]
@@ -94,6 +97,8 @@ public actor SabrProxy {
     private struct Known {
         let bootstrap: SabrBootstrap
         let latePoToken: (@Sendable () async -> Data?)?
+        /// The URL's percent-encoded path, which a request must match whole
+        let path: String
     }
 
     let session: URLSession
@@ -104,6 +109,8 @@ public actor SabrProxy {
     /// The listener start every concurrent `load` shares
     private var listening: Task<UInt16, Error>?
     private var known: [Int: Known] = [:]
+    /// Track IDs by URL path; the paths carry a random token, so other local processes cannot guess them
+    private var idsByPath: [String: Int] = [:]
     var tracks: [Int: Track] = [:]
     private var nextTrackId = 1
     private var nextWaiterId = 1
@@ -123,6 +130,11 @@ public actor SabrProxy {
     /// `latePoToken` (base64url) is asked only if googlevideo demands attestation. Earlier URLs keep working
     public func load(_ bootstrap: SabrBootstrap, latePoToken: (@Sendable () async -> String?)? = nil) async throws -> URL {
         let port = try await startListening()
+        let file = "\(bootstrap.videoId).\(bootstrap.audioFormat.container)"
+        guard let url = URL(string: "http://127.0.0.1:\(port)/sabr/\(Self.makeToken())/\(file)"),
+              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath else {
+            throw StreamError.noStreamUrl
+        }
         let id = nextTrackId
         nextTrackId += 1
         let provider = latePoToken.map { provider in
@@ -130,25 +142,19 @@ public actor SabrProxy {
                 await provider().flatMap { SabrBootstrap.decodeBase64URL($0, maxBytes: SabrBootstrap.maxPoTokenBytes) }
             }
         }
-        known[id] = Known(bootstrap: bootstrap, latePoToken: provider)
+        known[id] = Known(bootstrap: bootstrap, latePoToken: provider, path: path)
+        idsByPath[path] = id
         if known.count > settings.maxKnownTracks, let oldest = known.keys.min() {
-            known.removeValue(forKey: oldest)
+            forget(oldest)
             retire(oldest)
         }
+        // `revive` bounds the wait for the init segment by `loadTimeoutMs`
         guard let track = revive(id) else { throw CancellationError() }
-        let timeout = Task { [loadTimeoutMs = settings.loadTimeoutMs] in
-            try await Task.sleep(for: .milliseconds(loadTimeoutMs))
-            self.loadTimedOut(id)
-        }
-        defer { timeout.cancel() }
         do {
             while track.layout == nil {
                 if let failure = track.failure { throw failure }
                 guard tracks[id] === track else { throw CancellationError() }
                 try await waitForChange(track)
-            }
-            guard let url = URL(string: "http://127.0.0.1:\(port)/sabr/\(id)/\(bootstrap.videoId).\(bootstrap.audioFormat.container)") else {
-                throw StreamError.noStreamUrl
             }
             SwiftyTubeLog.debug("SABR proxy: serving \(bootstrap)")
             return url
@@ -162,27 +168,49 @@ public actor SabrProxy {
     /// True while a request for `url`, from `load`, would not answer 404: its track is live or can restart
     public func isServing(_ url: URL) -> Bool {
         guard let port, url.scheme == "http", url.host == "127.0.0.1", url.port == Int(port) else { return false }
-        let parts = url.path.split(separator: "/")
-        guard parts.count == 3, parts[0] == "sabr", let id = Int(parts[1]) else { return false }
-        return known[id] != nil
+        return trackId(for: url) != nil
     }
 
     /// Stops every track; their URLs answer 404 from now on
     public func stop() {
         for id in Array(tracks.keys) { retire(id) }
         known = [:]
+        idsByPath = [:]
     }
 
     /// Stops the track behind `url`, from `load`
     public func stop(_ url: URL) {
-        let parts = url.path.split(separator: "/")
-        guard parts.count >= 2, parts[0] == "sabr", let id = Int(parts[1]) else { return }
+        guard let id = trackId(for: url) else { return }
         stop(trackId: id)
     }
 
     private func stop(trackId id: Int) {
         retire(id)
-        known.removeValue(forKey: id)
+        forget(id)
+    }
+
+    private func forget(_ id: Int) {
+        guard let entry = known.removeValue(forKey: id) else { return }
+        idsByPath.removeValue(forKey: entry.path)
+    }
+
+    /// The track a request path names: token and file name must both match; a query is ignored
+    func trackId(forPath path: String) -> Int? {
+        let path = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
+        return idsByPath[path]
+    }
+
+    func trackId(for url: URL) -> Int? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false).flatMap { trackId(forPath: $0.percentEncodedPath) }
+    }
+
+    /// 128 random bits as hex, from the system's cryptographic generator
+    static func makeToken() -> String {
+        var generator = SystemRandomNumberGenerator()
+        return (0 ..< 2).map { _ in
+            let hex = String(generator.next() as UInt64, radix: 16)
+            return String(repeating: "0", count: 16 - hex.count) + hex
+        }.joined()
     }
 
     // MARK: - Tracks
@@ -200,6 +228,11 @@ public actor SabrProxy {
         }
         let track = Track(id: id, bootstrap: entry.bootstrap, latePoToken: entry.latePoToken, cacheLimit: settings.cacheLimit)
         tracks[id] = track
+        // A restart for a later request waits no longer than `load` does: upstream can hold a response open without media
+        track.initDeadline = Task { [weak track, loadTimeoutMs = settings.loadTimeoutMs] in
+            guard (try? await Task.sleep(for: .milliseconds(loadTimeoutMs))) != nil, let track else { return }
+            self.initTimedOut(track)
+        }
         startFetcher(track, targetByte: 0, attempt: 0)
         return track
     }
@@ -207,6 +240,7 @@ public actor SabrProxy {
     /// Drops a track's sessions and cache; waiting readers fail
     func retire(_ id: Int) {
         guard let track = tracks.removeValue(forKey: id) else { return }
+        track.initDeadline?.cancel()
         for fetcher in track.fetchers.values { fetcher.task?.cancel() }
         track.fetchers = [:]
         let waiters = track.waiters
@@ -214,8 +248,9 @@ public actor SabrProxy {
         for waiter in waiters.values { waiter.resume(throwing: CancellationError()) }
     }
 
-    private func loadTimedOut(_ id: Int) {
-        guard let track = tracks[id], track.layout == nil, track.failure == nil else { return }
+    /// Only for `track` itself: a later restart of the same ID has a deadline of its own
+    private func initTimedOut(_ track: Track) {
+        guard tracks[track.id] === track, track.layout == nil, track.failure == nil else { return }
         track.failure = SabrError("SABR init segment did not arrive in time", kind: .transport)
         notifyChange(track)
     }
@@ -279,17 +314,23 @@ public actor SabrProxy {
             self?.serve(connection)
         }
         let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            // Answers once: the handler goes as soon as the listener is ready or has failed
-            listener.stateUpdateHandler = { [weak listener] state in
+            // Answers the start once; after that it only watches for the listener dying
+            let started = OSAllocatedUnfairLock(initialState: false)
+            let firstAnswer = { started.withLock { done in defer { done = true }; return !done } }
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
                 switch state {
                 case .ready:
-                    listener?.stateUpdateHandler = nil
-                    continuation.resume(returning: listener?.port?.rawValue ?? 0)
-                case .failed(let error):
-                    listener?.stateUpdateHandler = nil
-                    // The next `load` starts a fresh one
+                    if firstAnswer() { continuation.resume(returning: listener?.port?.rawValue ?? 0) }
+                case .waiting(let error), .failed(let error):
+                    // A loopback listener that can't start now won't; the next `load` starts a fresh one
                     listener?.cancel()
-                    continuation.resume(throwing: error)
+                    if firstAnswer() { continuation.resume(throwing: error) }
+                case .cancelled:
+                    if firstAnswer() {
+                        continuation.resume(throwing: CancellationError())
+                    } else if let listener {
+                        Task { await self?.listenerEnded(listener) }
+                    }
                 default:
                     break
                 }
@@ -299,5 +340,19 @@ public actor SabrProxy {
         self.listener = listener
         self.port = port
         return port
+    }
+
+    /// A listener that died (iOS can reclaim a suspended app's socket) is forgotten, so the next `load` opens a new one
+    private func listenerEnded(_ ended: NWListener) {
+        guard listener === ended else { return }
+        SwiftyTubeLog.notice("SABR proxy stopped listening; the next track starts a new listener")
+        listener = nil
+        port = nil
+        listening = nil
+    }
+
+    /// Closes the listening socket, as iOS may while the app is suspended
+    func closeListener() {
+        listener?.cancel()
     }
 }

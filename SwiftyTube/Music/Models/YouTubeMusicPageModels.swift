@@ -165,6 +165,8 @@ public struct YouTubeMusicPodcastPage: Sendable, Hashable {
     /// Subscribed state from the header buttons
     public var isSubscribed: Bool
     public var episodes: [YouTubeMusicEpisode]
+    /// Token for the next page of episodes, nil on the last page
+    public var continuation: String?
 
     public init(
         title: String? = nil,
@@ -172,7 +174,8 @@ public struct YouTubeMusicPodcastPage: Sendable, Hashable {
         descriptionText: String? = nil,
         thumbnailUrl: String? = nil,
         isSubscribed: Bool = false,
-        episodes: [YouTubeMusicEpisode] = []
+        episodes: [YouTubeMusicEpisode] = [],
+        continuation: String? = nil
     ) {
         self.title = title
         self.author = author
@@ -180,5 +183,6 @@ public struct YouTubeMusicPodcastPage: Sendable, Hashable {
         self.thumbnailUrl = thumbnailUrl
         self.isSubscribed = isSubscribed
         self.episodes = episodes
+        self.continuation = continuation
     }
 }

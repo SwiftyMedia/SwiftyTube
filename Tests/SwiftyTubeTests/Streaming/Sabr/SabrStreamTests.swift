@@ -31,9 +31,7 @@ struct SabrStreamTests {
 
     private func collect(_ stream: SabrAudioStream) async throws -> [SabrChunk] {
         var chunks: [SabrChunk] = []
-        for try await chunk in stream.chunks() {
-            chunks.append(chunk)
-        }
+        try await stream.run { chunks.append($0) }
         return chunks
     }
 
@@ -130,7 +128,7 @@ struct SabrStreamTests {
         let server = FakeSabrServer(file: SabrTestFile(container: "webm"), scripts: [.protection(status: 3)])
         // Minted only once the first request has gone out, so that one carries no token
         let chunks = try await collect(try stream(server, latePoToken: {
-            await server.waitForRequests(1)
+            try? await server.waitForRequests(1)
             return Data([4, 5, 6])
         }))
         #expect(chunks.flatMap { [UInt8]($0.data) } == server.file.bytes)
@@ -147,7 +145,7 @@ struct SabrStreamTests {
             return Data([4, 5, 6])
         })
         let running = Task { try await audio.run { _ in } }
-        await server.waitForRequests(1)
+        try await server.waitForRequests(1)
         let cancelled = ContinuousClock.now
         running.cancel()
         await #expect(throws: CancellationError.self) { try await running.value }
@@ -229,6 +227,127 @@ struct SabrStreamTests {
         let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
         server.mediaStartOverride = .max - 1
         await #expect(throws: SabrError("SABR segment has an invalid byte range")) { _ = try await collect(try stream(server)) }
+    }
+
+    @Test("An error from the caller's callback, even a URLError, comes back as it is with no retry", arguments: [0, 2])
+    func callbackErrorIsNotRetried(failingChunk: Int) async throws {
+        let recorder = SleepRecorder()
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        let audio = try stream(server, recorder: recorder)
+        var delivered = 0
+        let error = await #expect(throws: URLError.self) {
+            try await audio.run { _ in
+                if delivered == failingChunk { throw URLError(.timedOut) }
+                delivered += 1
+            }
+        }
+        #expect(error?.code == .timedOut)
+        #expect(delivered == failingChunk)
+        #expect(server.requests.count == 1)
+        #expect(recorder.delays.isEmpty)
+    }
+
+    @Test("Format metadata without its init segment does not count as initialized: the next request asks for the segment")
+    func metadataAloneIsNotInitialized() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"), scripts: [.metadataOnly])
+        let chunks = try await collect(try stream(server))
+
+        #expect(chunks.filter(\.isInitialization).count == 1)
+        #expect(chunks.flatMap { [UInt8]($0.data) } == server.file.bytes)
+        let requests = server.requests
+        #expect(requests.count == 4)
+        #expect(!requests[1].initializedItags.contains(server.itag))
+        // Once delivered, the init segment is not asked for again
+        #expect(requests.dropFirst(2).allSatisfy { $0.initializedItags.contains(server.itag) })
+    }
+
+    @Test("The format is reported initialized only once the caller has taken its init segment")
+    func initializedAfterDelivery() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        let session = SabrStreamSession(try stream(server))
+        let format = session.selectedFormat
+        let initSegment = SabrSegment(header: SabrMediaHeader(headerId: 0, formatId: format, isInitSegment: true), data: Data([1, 2, 3]))
+
+        let metadata = SabrFormatInitialization(formatId: format, endSegmentNumber: 8)
+        try await session.processEvent(.formatInitialized(metadata), .init(requestPlayerTimeMs: 0)) { _ in }
+        #expect(session.initialization != nil)
+        #expect(!session.initialized)
+
+        // A callback that fails leaves the segment undelivered
+        await #expect(throws: CancellationError.self) {
+            try await session.processEvent(.segment(initSegment), .init(requestPlayerTimeMs: 0)) { _ in throw CancellationError() }
+        }
+        #expect(!session.initialized)
+
+        try await session.processEvent(.segment(initSegment), .init(requestPlayerTimeMs: 0)) { _ in }
+        #expect(session.initialized)
+    }
+
+    @Test("run waits for each chunk: no request goes out while the caller holds one, and nothing runs after it returns")
+    func runIsPacedByTheCaller() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        var requestsSeen: [Int] = []
+        try await stream(server).run { _ in requestsSeen.append(server.requests.count) }
+
+        // Three segments a response: the init segment and 1-3 come from the first request, 4-6 the second, 7-8 the third
+        #expect(requestsSeen == [1, 1, 1, 1, 2, 2, 2, 3, 3])
+        #expect(server.requests.count == 3)
+    }
+
+    @Test("A default-active context cannot take the active set past its limit; replacing an active one still works")
+    func activeContextLimit() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        let session = SabrStreamSession(try stream(server))
+        let state = SabrStreamSession.ResponseState(requestPlayerTimeMs: 0)
+        func send(_ event: SabrEvent) async throws {
+            try await session.processEvent(event, state) { _ in }
+        }
+        try await send(.contextSendingPolicy(start: Set(1 ... 64), stop: [], discard: []))
+        await #expect(throws: SabrError("SABR active context count exceeded the memory limit")) {
+            try await send(.contextUpdate(SabrContext(type: 100, value: [1], sendByDefault: true, writePolicy: 0)))
+        }
+        #expect(session.contexts[100] == nil)
+        #expect(session.activeContextTypes.count == 64)
+
+        // An active type can still be stored, a later policy still passes, and a new type not sent by default is only stored
+        try await send(.contextUpdate(SabrContext(type: 5, value: [2], sendByDefault: true, writePolicy: 0)))
+        #expect(session.contexts[5]?.value == [2])
+        try await send(.contextSendingPolicy(start: [], stop: [], discard: []))
+        try await send(.contextUpdate(SabrContext(type: 101, value: [3], sendByDefault: false, writePolicy: 0)))
+        #expect(session.contexts[101] != nil)
+        #expect(!session.activeContextTypes.contains(101))
+    }
+
+    @Test("A media segment whose bytes overlap the ones before it is refused before it is delivered")
+    func overlappingByteRanges() async throws {
+        let file = SabrTestFile(container: "webm")
+        // Inside the init segment, then every segment at the first one's offset
+        for (start, delivered) in [(Int64(1), 1), (file.segments[0].start, 2)] {
+            let server = FakeSabrServer(file: file)
+            server.mediaStartOverride = start
+            let audio = try stream(server)
+            var chunks: [SabrChunk] = []
+            let error = await #expect(throws: SabrError.self) { try await audio.run { chunks.append($0) } }
+            #expect(error?.message.hasSuffix("overlaps the bytes before it") == true, "\(start)")
+            #expect(chunks.count == delivered, "\(start)")
+        }
+    }
+
+    @Test("The fake server's request wait returns at once when met, and otherwise ends with its timeout or cancellation")
+    func boundedRequestWait() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        try await server.waitForRequests(0)
+        await #expect(throws: FakeSabrServer.WaitTimedOut.self) { try await server.waitForRequests(1, timeout: .milliseconds(20)) }
+
+        let waiting = Task { try await server.waitForRequests(1, timeout: .seconds(60)) }
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+
+        // Waiters that gave up are gone, so a request resumes only the one still waiting
+        let met = Task { try await server.waitForRequests(1) }
+        _ = try await collect(try stream(server))
+        try await met.value
+        try await server.waitForRequests(3)
     }
 
     @Test("A PoToken from the bootstrap goes in every request")

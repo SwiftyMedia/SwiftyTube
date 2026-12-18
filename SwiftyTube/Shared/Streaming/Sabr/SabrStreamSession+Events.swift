@@ -22,8 +22,8 @@ extension SabrStreamSession {
         case .segment(let segment):
             try await receive(segment, state, onChunk)
         case .formatInitialized(let value):
+            // Only the metadata: the format counts as initialized once its init segment is delivered
             if let value, value.formatId.matches(selectedFormat) {
-                initialized = true
                 initialization = value
             }
         case .nextRequestPolicy(let policy):
@@ -64,8 +64,10 @@ extension SabrStreamSession {
             state.initSegmentCount += 1
             if state.initSegmentCount > 1 { throw SabrError("SABR returned duplicate initialization segments") }
             guard !initSegmentEmitted else { return }
-            try await onChunk(try chunk(segment))
+            let initChunk = try chunk(segment)
+            try await onChunk(initChunk)
             initSegmentEmitted = true
+            deliveredRangeEnd = initChunk.endRange
             cumulativeStreamBytes += Int64(segment.data.count)
             try await emitAvailableMediaSegments(state, onChunk)
             return
@@ -95,6 +97,10 @@ extension SabrStreamSession {
         let updatedBytes = retainedContextBytes - (existing?.value.count ?? 0) + context.value.count
         if updatedBytes > Limits.maxContextBytes {
             throw SabrError("SABR contexts exceeded the memory limit")
+        }
+        // A policy can activate types it stores no value for, so the active set has its own limit
+        if context.sendByDefault, !activeContextTypes.contains(context.type), activeContextTypes.count >= Limits.maxContextCount {
+            throw SabrError("SABR active context count exceeded the memory limit")
         }
         if existing == nil { contextOrder.append(context.type) }
         contexts[context.type] = context
@@ -143,7 +149,13 @@ extension SabrStreamSession {
            segment.header.startMs - state.requestPlayerTimeMs > Limits.startTimeToleranceMs || endMs <= state.requestPlayerTimeMs {
             throw SabrError("SABR first media segment does not cover the requested start")
         }
-        try await onChunk(try chunk(segment))
+        let mediaChunk = try chunk(segment)
+        // Consecutive sequence numbers do not prove distinct bytes
+        if mediaChunk.startRange > 0, let end = deliveredRangeEnd, mediaChunk.startRange < end {
+            throw SabrError("SABR segment \(segment.header.sequenceNumber) overlaps the bytes before it")
+        }
+        try await onChunk(mediaChunk)
+        deliveredRangeEnd = mediaChunk.startRange > 0 ? mediaChunk.endRange : nil
         if firstSequenceNumber == nil { firstSequenceNumber = segment.header.sequenceNumber }
         lastSequenceNumber = segment.header.sequenceNumber
         playerTimeMs = max(playerTimeMs, endMs)

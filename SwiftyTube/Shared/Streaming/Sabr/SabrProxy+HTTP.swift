@@ -75,9 +75,7 @@ extension SabrProxy {
 
     /// False when the connection must close
     private nonisolated func respond(to request: HTTPRequest, on connection: NWConnection) async -> Bool {
-        let parts = request.path.split(separator: "/")
-        guard request.method == "GET" || request.method == "HEAD",
-              parts.count == 3, parts[0] == "sabr", let trackId = Int(parts[1]) else {
+        guard request.method == "GET" || request.method == "HEAD", let trackId = await trackId(forPath: request.path) else {
             return await Self.reply(connection, status: "404 Not Found")
         }
         let description: (totalLength: Int64, mimeType: String)?
@@ -131,9 +129,11 @@ extension SabrProxy {
         return true
     }
 
-    private static func head(_ status: String, _ headers: [String: String]) -> Data {
+    /// A header whose name or value holds a control character is left out rather than written
+    static func head(_ status: String, _ headers: [String: String]) -> Data {
         var text = "HTTP/1.1 \(status)\r\n"
-        for (name, value) in headers.sorted(by: { $0.key < $1.key }) {
+        for (name, value) in headers.sorted(by: { $0.key < $1.key })
+        where SabrBootstrap.isPlainHeaderValue(name) && SabrBootstrap.isPlainHeaderValue(value) {
             text += "\(name): \(value)\r\n"
         }
         text += "Connection: keep-alive\r\n\r\n"

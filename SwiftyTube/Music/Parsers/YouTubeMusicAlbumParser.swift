@@ -98,6 +98,10 @@ public enum YouTubeMusicAlbumParser: Sendable {
 
     /// Track rows carry no artwork of their own, so they get the album's
     private static func shelfSongs(_ section: [String: Any], fallbackThumbnail: String?) -> [YouTubeMusicSong] {
+        // An item section wraps its shelves one level deeper
+        if let inner = InnerTubeDecode.array(at: ["itemSectionRenderer", "contents"], in: section) {
+            return inner.flatMap { shelfSongs($0, fallbackThumbnail: fallbackThumbnail) }
+        }
         // Music shelves may nest rows in `content.musicShelfContentsRenderer`
         let rows = InnerTubeDecode.array(at: ["musicPlaylistShelfRenderer", "contents"], in: section)
             ?? (section["musicShelfRenderer"] as? [String: Any]).map(YouTubeMusicShelfParser.shelfItemDicts)

@@ -144,4 +144,24 @@ struct YouTubeMusicAlbumParserTests {
         #expect(page.songs.isEmpty)
         #expect(page.songCount == 0)
     }
+
+    @Test("Shelves inside an item section are read")
+    func itemSectionShelf() {
+        let json = albumJSON(#"""
+        {
+          "contents": { "twoColumnBrowseResultsRenderer": {
+            "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+              { "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Wrapped" }] } } }
+            ] } } } }],
+            "secondaryContents": { "sectionListRenderer": { "contents": [
+              { "itemSectionRenderer": { "contents": [
+                { "musicShelfRenderer": { "contents": [\#(trackRow("w1", title: "One", length: "3:00"))] } },
+                { "musicPlaylistShelfRenderer": { "contents": [\#(trackRow("w2", title: "Two", length: "4:00"))] } }
+              ] } }
+            ] } }
+          } }
+        }
+        """#)
+        #expect(YouTubeMusicAlbumParser.page(in: json).songs.map(\.videoId) == ["w1", "w2"])
+    }
 }

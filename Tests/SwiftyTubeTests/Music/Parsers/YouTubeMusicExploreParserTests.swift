@@ -115,4 +115,16 @@ struct YouTubeMusicExploreParserTests {
     func missingSectionList() {
         #expect(YouTubeMusicExploreParser.sections(in: [:]).isEmpty)
     }
+
+    @Test("Shelf rows nested in its contents renderer keep the section")
+    func nestedShelfRows() {
+        let sections = YouTubeMusicExploreParser.sections(in: explorePage(#"""
+        { "musicShelfRenderer": {
+          "title": { "runs": [{ "text": "Trending" }] },
+          "content": { "musicShelfContentsRenderer": { "contents": [\#(songRow)] } }
+        } }
+        """#))
+        #expect(sections.map(\.title) == ["Trending"])
+        #expect(sections.first?.items.count == 1)
+    }
 }

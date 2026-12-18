@@ -11,7 +11,7 @@ import Foundation
 public enum YouTubeMusicPodcastParser: Sendable {
     /// Header from the immersive, responsive and microformat sources; episodes from every episode shelf
     public static func page(in json: [String: Any]) -> YouTubeMusicPodcastPage {
-        var page = YouTubeMusicPodcastPage(episodes: episodes(in: json))
+        var page = YouTubeMusicPodcastPage(episodes: episodes(in: json), continuation: episodesContinuation(in: json))
 
         // Show pages put the full blurb in a top-level immersive header
         if let immersive = InnerTubeDecode.dict(at: ["header", "musicImmersiveHeaderRenderer"], in: json) {
@@ -46,6 +46,30 @@ public enum YouTubeMusicPodcastParser: Sendable {
             episodes = sections.flatMap(sectionEpisodes)
         }
         return episodes
+    }
+
+    /// Next page of episodes: a shelf's `continuations` or a trailing continuation item
+    public static func episodesContinuation(in json: [String: Any]) -> String? {
+        let secondary = InnerTubeDecode.array(
+            at: ["contents", "twoColumnBrowseResultsRenderer", "secondaryContents", "sectionListRenderer", "contents"],
+            in: json
+        )
+        for sections in [secondary, BrowseLens.browseSections(json)].compactMap({ $0 }) {
+            for section in sections {
+                let shelves = InnerTubeDecode.array(at: ["itemSectionRenderer", "contents"], in: section) ?? [section]
+                if let token = shelves.lazy.compactMap(shelfContinuation).first { return token }
+            }
+        }
+        return nil
+    }
+
+    private static func shelfContinuation(_ shelf: [String: Any]) -> String? {
+        let renderer = shelf["musicShelfRenderer"] as? [String: Any] ?? shelf["musicPlaylistShelfRenderer"] as? [String: Any]
+        guard let renderer else { return nil }
+        if let token = InnerTubeDecode.continuationToken(in: renderer) { return token }
+        return YouTubeMusicShelfParser.shelfItemDicts(renderer).lazy.compactMap { item in
+            InnerTubeDecode.string(at: ["continuationItemRenderer", "continuationEndpoint", "continuationCommand", "token"], in: item)
+        }.first
     }
 
     /// An episode row (`musicMultiRowListItemRenderer`); nil without a video id
@@ -128,6 +152,9 @@ extension YouTubeMusicPodcastParser {
                 if trimmed.isEmpty || trimmed == "•" { continue }
                 if page.author == nil {
                     page.author = trimmed
+                } else if trimmed.caseInsensitiveCompare(page.author ?? "") == .orderedSame {
+                    // The author repeated is no blurb
+                    continue
                 } else if page.descriptionText == nil, trimmed.count > 3 {
                     page.descriptionText = trimmed
                 }

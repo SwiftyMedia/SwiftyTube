@@ -193,7 +193,7 @@ public actor InnerTubeClient {
             locale: locale ?? config.defaultLocale,
             options: options
         )
-        return try await post(endpoint: "player", body: body, client: client)
+        return try await post(endpoint: "player", body: body, client: client, bearerToken: options.tvAccessToken)
     }
 
     /// Typed `/player` decode.
@@ -285,6 +285,13 @@ public actor InnerTubeClient {
         if client.isEmbedded {
             body["thirdParty"] = ["embedUrl": "https://www.youtube.com/embed/\(videoId)"]
         }
+        // The TV token names its own account, so the cookie session's brand page goes, as its header does
+        if options.tvAccessToken != nil, var context = body["context"] as? [String: Any],
+           var user = context["user"] as? [String: Any] {
+            user["onBehalfOfUser"] = nil
+            context["user"] = user
+            body["context"] = context
+        }
         return body
     }
 
@@ -292,9 +299,10 @@ public actor InnerTubeClient {
         endpoint: String,
         body: [String: Any],
         client: YouTubeClient?,
-        retryPolicy: RetryPolicy = .innerTube
+        retryPolicy: RetryPolicy = .innerTube,
+        bearerToken: String? = nil
     ) async throws -> [String: Any] {
-        let data = try await postData(endpoint: endpoint, body: body, client: client, retryPolicy: retryPolicy)
+        let data = try await postData(endpoint: endpoint, body: body, client: client, retryPolicy: retryPolicy, bearerToken: bearerToken)
         let json = data.count > Self.offActorParseThreshold
             ? try await Self.parseObjectOffActor(data)
             : try Self.parseObject(data)

@@ -23,12 +23,14 @@ struct SabrProxyTests {
         readahead: Int64 = 16 * 1024 * 1024,
         window: Int64 = 1024 * 1024,
         maxLiveTracks: Int = 4,
+        loadTimeoutMs: Int64 = 20_000,
         sleep: @escaping @Sendable (Int64) async throws -> Void = { _ in }
     ) -> SabrProxy {
         var settings = SabrProxy.Settings()
         settings.readaheadBytes = readahead
         settings.fetchWindowBytes = window
         settings.maxLiveTracks = maxLiveTracks
+        settings.loadTimeoutMs = loadTimeoutMs
         settings.sleep = sleep
         return SabrProxy(session: SabrStub.makeSession(), settings: settings)
     }
@@ -206,7 +208,7 @@ struct SabrProxyTests {
 
         // Only one live track: the second load retires the first, which restarts on its next request
         let secondURL = try await proxy.load(try SabrFixture.bootstrap(file: second.file, host: second.host))
-        #expect(await proxy.liveTrackIds == [try #require(Int(secondURL.pathComponents[2]))])
+        #expect(await proxy.liveTrackIds == [try #require(await proxy.trackId(for: secondURL))])
         #expect(await proxy.isServing(firstURL))
         #expect(await proxy.isServing(secondURL))
 
@@ -226,6 +228,29 @@ struct SabrProxyTests {
         #expect(await !proxy.isServing(secondURL))
     }
 
+    @Test("A listener that dies is noticed: its URLs stop counting as served and the next load listens again")
+    func deadListener() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        let proxy = proxy()
+        defer { Task { await proxy.stop() } }
+        let first = try await proxy.load(try SabrFixture.bootstrap(file: server.file, host: server.host))
+        #expect(await proxy.isServing(first))
+
+        await proxy.closeListener()
+        var stale = await proxy.isServing(first)
+        for _ in 0 ..< 200 where stale {
+            try await Task.sleep(for: .milliseconds(10))
+            stale = await proxy.isServing(first)
+        }
+        #expect(!stale)
+
+        let second = try await proxy.load(try SabrFixture.bootstrap(file: server.file, host: server.host))
+        #expect(await proxy.isServing(second))
+        let (data, response) = try await get(second, range: "bytes=0-1023")
+        #expect(response.statusCode == 206)
+        #expect([UInt8](data) == Array(server.file.bytes.prefix(1024)))
+    }
+
     @Test("A restarted track's fetchers never reuse the IDs of the sessions it had before")
     func fetcherIdsAreUnique() async throws {
         let first = FakeSabrServer(file: SabrTestFile(container: "webm"))
@@ -234,12 +259,12 @@ struct SabrProxyTests {
         let proxy = proxy(readahead: 1, window: 1, maxLiveTracks: 1)
         defer { Task { await proxy.stop() } }
         let firstURL = try await proxy.load(try SabrFixture.bootstrap(file: first.file, host: first.host))
-        let firstId = try #require(Int(firstURL.pathComponents[2]))
+        let firstId = try #require(await proxy.trackId(for: firstURL))
         let before = await proxy.fetcherIds(of: firstId)
         #expect(!before.isEmpty)
 
         let secondURL = try await proxy.load(try SabrFixture.bootstrap(file: second.file, host: second.host))
-        let secondIds = await proxy.fetcherIds(of: try #require(Int(secondURL.pathComponents[2])))
+        let secondIds = await proxy.fetcherIds(of: try #require(await proxy.trackId(for: secondURL)))
         #expect(before.isDisjoint(with: secondIds))
 
         // The HEAD restarts the first track
@@ -248,6 +273,122 @@ struct SabrProxyTests {
         let after = await proxy.fetcherIds(of: firstId)
         #expect(!after.isEmpty)
         #expect(after.isDisjoint(with: before.union(secondIds)))
+    }
+
+    /// Stands in for googlevideo holding a response open without media: the retry after a 503 sleeps until cancelled
+    private static let hang: @Sendable (Int64) async throws -> Void = { _ in try await Task.sleep(for: .seconds(30)) }
+
+    @Test("A load whose init segment never comes fails at the load timeout")
+    func loadInitDeadline() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"), scripts: [.status(503)])
+        let proxy = proxy(loadTimeoutMs: 200, sleep: Self.hang)
+        let started = ContinuousClock.now
+        await #expect(throws: SabrError("SABR init segment did not arrive in time", kind: .transport)) {
+            _ = try await proxy.load(try SabrFixture.bootstrap(file: server.file, host: server.host))
+        }
+        #expect(ContinuousClock.now - started < .seconds(10))
+        #expect(await proxy.liveTrackIds.isEmpty)
+    }
+
+    @Test("A track restarted for a later request fails at the load timeout too when its init segment never comes")
+    func revivedInitDeadline() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        // A tiny readahead holds the first session after its first request, so the scripts below reach the restart
+        let proxy = proxy(readahead: 1, window: 1, loadTimeoutMs: 1000, sleep: Self.hang)
+        defer { Task { await proxy.stop() } }
+        let url = try await proxy.load(try SabrFixture.bootstrap(file: server.file, host: server.host))
+        let trackId = try #require(await proxy.trackId(for: url))
+        await proxy.retire(trackId)
+        server.enqueue(.status(503))
+
+        let started = ContinuousClock.now
+        await #expect(throws: SabrError("SABR init segment did not arrive in time", kind: .transport)) {
+            _ = try await proxy.describe(trackId: trackId)
+        }
+        #expect(ContinuousClock.now - started < .seconds(10))
+        #expect(server.requests.count == 2)
+        #expect(await proxy.liveTrackIds.isEmpty)
+        // The URL still works: the next request restarts the track, and this time the init segment comes
+        let (data, response) = try await get(url, range: "bytes=0-99")
+        #expect(response.statusCode == 206)
+        #expect([UInt8](data) == Array(server.file.bytes[0 ..< 100]))
+    }
+
+    @Test("Response heads never carry a header with a control character")
+    func headDropsUnsafeHeaders() throws {
+        let head = SabrProxy.head("200 OK", [
+            "Content-Type": "audio/webm\r\nX-Injected: 1",
+            "Content-Length": "5",
+            "X-Bad\nName": "1",
+            "X-Nul": "a\u{0}b"
+        ])
+        let text = try #require(String(data: head, encoding: .utf8))
+        #expect(text == "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\n")
+    }
+
+    @Test("A fetcher's window saturates at Int64.max instead of overflowing")
+    func fetchWindowSaturates() {
+        let window: Int64 = 1024 * 1024
+        let fresh = SabrProxy.Fetcher(id: 1, targetByte: .max - 1, expectedStart: .max - 10)
+        #expect(SabrProxy.serves(fresh, .max - 1, window: window))
+        #expect(SabrProxy.serves(fresh, .max, window: window))
+        #expect(!SabrProxy.serves(fresh, .max - 11, window: window))
+
+        let running = SabrProxy.Fetcher(id: 2, targetByte: 0, expectedStart: 0)
+        running.firstByte = 0
+        running.frontier = .max - 5
+        #expect(SabrProxy.serves(running, .max, window: window))
+        #expect(!SabrProxy.serves(running, .max - 6, window: window))
+
+        // Away from the bounds the window is as before
+        let near = SabrProxy.Fetcher(id: 3, targetByte: 100, expectedStart: 50)
+        #expect(SabrProxy.serves(near, 100 + window, window: window))
+        #expect(!SabrProxy.serves(near, 101 + window, window: window))
+        #expect(Int64.max.saturatingAdd(1) == .max)
+        #expect(Int64.min.saturatingAdd(-1) == .min)
+        #expect(Int64(40).saturatingAdd(2) == 42)
+    }
+
+    @Test("A track is served only at its own unguessable path: a wrong token, file name or the plain ID gets 404")
+    func pathToken() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        let proxy = proxy()
+        defer { Task { await proxy.stop() } }
+        let bootstrap = try SabrFixture.bootstrap(file: server.file, host: server.host)
+        let url = try await proxy.load(bootstrap)
+        let again = try await proxy.load(bootstrap)
+        let token = url.pathComponents[2]
+        #expect(url.pathComponents.count == 4 && url.pathComponents[1] == "sabr")
+        #expect(token.count == 32 && token.allSatisfy(\.isHexDigit))
+        #expect(again.pathComponents[2] != token)
+        #expect(url.lastPathComponent == "\(bootstrap.videoId).webm")
+        let trackId = try #require(await proxy.trackId(for: url))
+
+        let base = url.deletingLastPathComponent().deletingLastPathComponent()
+        var flipped = Array(token)
+        flipped[0] = flipped[0] == "0" ? "1" : "0"
+        let wrong = [
+            base.appendingPathComponent("\(trackId)").appendingPathComponent(url.lastPathComponent),
+            base.appendingPathComponent(String(flipped)).appendingPathComponent(url.lastPathComponent),
+            base.appendingPathComponent(token).appendingPathComponent("\(bootstrap.videoId).mp4"),
+            base.appendingPathComponent(token).appendingPathComponent("other.webm"),
+            base.appendingPathComponent(token)
+        ]
+        for other in wrong {
+            #expect(await !proxy.isServing(other), "\(other.path)")
+            let (_, response) = try await get(other, range: "bytes=0-9")
+            #expect(response.statusCode == 404, "\(other.path)")
+        }
+
+        let (data, response) = try await get(url, range: "bytes=0-9")
+        #expect(response.statusCode == 206)
+        #expect([UInt8](data) == Array(server.file.bytes[0 ..< 10]))
+        let withQuery = try #require(URL(string: url.absoluteString + "?start=0"))
+        #expect(try await get(withQuery, range: "bytes=0-9").1.statusCode == 206)
+        // A wrong guess never restarts a retired track
+        await proxy.retire(trackId)
+        _ = try await get(wrong[0], range: "bytes=0-9")
+        #expect(await !proxy.liveTrackIds.contains(trackId))
     }
 
     @Test("Range headers parse as the player sends them")

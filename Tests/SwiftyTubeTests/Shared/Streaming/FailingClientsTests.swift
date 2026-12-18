@@ -98,6 +98,12 @@ struct FailingClientsTests {
 
         failing.failed(.webRemix, after: .refused(status: 403))
         #expect(failing.isCoolingDown(.webRemix))
+
+        // A busy googlevideo is one ordinary failure, not a rejected URL
+        failing.failed(.androidVr1_65_10, after: .refused(status: 503))
+        #expect(!failing.isCoolingDown(.androidVr1_65_10))
+        failing.failed(.androidVr1_65_10, after: .refused(status: 429))
+        #expect(failing.isCoolingDown(.androidVr1_65_10))
     }
 
     @Test("Reordering keeps every client exactly once")
