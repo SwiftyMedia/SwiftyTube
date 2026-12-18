@@ -102,7 +102,7 @@ public actor InnerTubeClient {
     /// Folds cookies the server rotated during `request` back into
     /// `auth.cookies`, so the next request's explicit Cookie header carries
     /// the fresh __Secure-*PSIDTS/PSIDCC values.
-    private func absorbRotatedCookies(for request: URLRequest) {
+    func absorbRotatedCookies(for request: URLRequest) {
         guard let storage = session.configuration.httpCookieStorage,
               let url = request.url,
               let cookies = storage.cookies(for: url) else { return }

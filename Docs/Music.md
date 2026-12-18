@@ -174,6 +174,37 @@ the source for now-playing metadata. `YouTubeMusicArtistParser.biography(in:)`
 pulls an artist page's bio; `ArtistCredits.parse(runs:)` splits byline runs
 into `(name, browseId)` pairs.
 
+## Uploads
+
+Music the account uploaded to YouTube Music. Everything needs a signed-in session (`tube.canManageUploads`);
+a guest gets `MusicUploadError.signInRequired` before any request.
+
+```swift
+let songs = try await tube.uploadedSongs()          // [UploadedSong], all pages
+
+// mp3, m4a, wma, flac, ogg or opus under 300 MiB, streamed from disk
+try await tube.uploadSong(fileURL: url)
+// YouTube Music lists it in uploadedSongs() once it has processed the file, about a minute later
+
+try await tube.deleteUpload(entityId: songs[0].entityId!)
+```
+
+`MusicUploads.validate(fileName:byteCount:)` runs the same checks up front.
+A file the account already has throws `.alreadyUploaded` (HTTP 409).
+Uploaded tracks play only for their owner through the signed-in web client:
+resolve them with `ClientFallbackChain.uploads` as the request's chain.
+
+### Playlist covers
+
+```swift
+// The account's own playlist, bare or VL… id; the image goes through the same upload service
+try await tube.setPlaylistCover(playlistId: "PL…", imageData: jpeg)
+try await tube.removePlaylistCover(playlistId: "PL…")   // back to YouTube Music's own cover
+```
+
+Failures throw `PlaylistCoverError`; the playlist only changes once the image is accepted.
+`.refused` carries YouTube's reason when it gives one; accounts without a verified phone number get it.
+
 ## Library sync
 
 The sync code (`SwiftyTube/Music/Sync/`) owns library orchestration; your
