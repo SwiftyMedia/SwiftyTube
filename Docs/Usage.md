@@ -452,8 +452,15 @@ The chain stops early in two cases:
   device": that client version is retired. The `InnerTubeClient` skips it
   from then on.
 
-Each URL gets a 1 KiB Range request before it comes back (one round trip,
-40 to 120 ms). An app that can recover from a URL its player cannot open can
+Some sessions and guest ids are refused by the direct clients for as long as
+they last ("Precondition check failed", or signed out "Sign in to confirm
+you're not a bot"). The `InnerTubeClient` then asks as up to three new guests
+and keeps the first one YouTube accepts for those clients. If it refuses all
+three, no new ones are tried for 30 seconds.
+
+Each URL gets a 1 KiB Range request for its end before it comes back (one
+round trip, 40 to 120 ms): ANDROID_VR URLs can serve only the first minute. An
+app that can recover from a URL its player cannot open can
 skip that check for clients whose URLs passed it in the last 10 minutes:
 
 ```swift
