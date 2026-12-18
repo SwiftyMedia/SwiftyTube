@@ -274,4 +274,100 @@ struct MusicUploadsTests {
     func uploadedTrackChain() {
         #expect(ClientFallbackChain.uploads.map(\.client.clientName) == ["WEB_REMIX"])
     }
+
+    // MARK: - Playlist covers
+
+    private static let succeeded = Data(#"{"status":"STATUS_SUCCEEDED"}"#.utf8)
+    private static let thumbnailKey = ["type": "PLAYLIST_IMAGE_TYPE_CUSTOM_THUMBNAIL", "name": "studio_square_thumbnail"]
+
+    @Test("A playlist cover uploads the image, then sets its blob id on the bare playlist id")
+    func setPlaylistCover() async throws {
+        let image = Data([0xFF, 0xD8, 0xFF, 0x01])
+        UploadStub.reset { _, index in
+            switch index {
+            case 1: .init(headers: ["X-Goog-Upload-Id": "up+1"])
+            case 2: .init(body: Data(#"{"encryptedBlobId":"blob-1"}"#.utf8))
+            default: .init(body: Self.succeeded)
+            }
+        }
+
+        try await client(signedIn).setPlaylistCover(playlistId: "VLPL123", imageData: image)
+
+        let requests = UploadStub.requests
+        #expect(requests.count == 3)
+        let start = try #require(requests.first)
+        #expect(start.url == RequestBuilder.playlistCoverUploadURL)
+        #expect(start.headers["X-Goog-Upload-Command"] == "start")
+        #expect(start.headers["X-Goog-Upload-Protocol"] == "resumable")
+        #expect(start.headers["X-Goog-Upload-Header-Content-Length"] == "4")
+        #expect(start.headers["X-Goog-AuthUser"] == "2")
+        #expect(start.headers["Authorization"]?.hasPrefix("SAPISIDHASH ") == true)
+
+        let upload = requests[1]
+        #expect(upload.url.query == "upload_id=up%2B1&upload_protocol=resumable")
+        #expect(upload.headers["X-Goog-Upload-Command"] == "upload, finalize")
+        #expect(upload.headers["X-Goog-Upload-Offset"] == "0")
+        #expect(upload.body == image)
+
+        let apply = try #require(requests.last)
+        #expect(apply.url.path == "/youtubei/v1/browse/edit_playlist")
+        let body = try #require(apply.body.json)
+        #expect(body["playlistId"] as? String == "PL123")
+        let action = try #require((body["actions"] as? [[String: Any]])?.first)
+        #expect(action["action"] as? String == "ACTION_SET_CUSTOM_THUMBNAIL")
+        let added = try #require(action["addedCustomThumbnail"] as? [String: Any])
+        #expect(added["playlistScottyEncryptedBlobId"] as? String == "blob-1")
+        #expect(added["imageKey"] as? [String: String] == Self.thumbnailKey)
+        let context = body["context"] as? [String: Any]
+        #expect((context?["client"] as? [String: Any])?["clientName"] as? String == "WEB_REMIX")
+    }
+
+    @Test("Removing a playlist cover sends the remove action only")
+    func removePlaylistCover() async throws {
+        UploadStub.reset { _, _ in .init(body: Self.succeeded) }
+
+        try await client(signedIn).removePlaylistCover(playlistId: "PL123")
+
+        let requests = UploadStub.requests
+        #expect(requests.map(\.url.path) == ["/youtubei/v1/browse/edit_playlist"])
+        let action = (requests.first?.body.json?["actions"] as? [[String: Any]])?.first
+        #expect(action?["action"] as? String == "ACTION_REMOVE_CUSTOM_THUMBNAIL")
+        #expect(action?["deletedCustomThumbnail"] as? [String: String] == Self.thumbnailKey)
+    }
+
+    @Test("A cover the server refuses or never returns a blob id for leaves the playlist alone")
+    func refusedPlaylistCover() async throws {
+        let image = Data([1, 2, 3])
+        UploadStub.reset { _, _ in .init(status: 403) }
+        await #expect(throws: PlaylistCoverError.httpError(403)) {
+            try await client(signedIn).setPlaylistCover(playlistId: "PL123", imageData: image)
+        }
+        #expect(UploadStub.requests.count == 1)
+
+        UploadStub.reset { _, index in index == 1 ? .init(headers: ["X-Goog-Upload-Id": "up-1"]) : .init() }
+        await #expect(throws: PlaylistCoverError.missingBlobId) {
+            try await client(signedIn).setPlaylistCover(playlistId: "PL123", imageData: image)
+        }
+        #expect(UploadStub.requests.count == 2)
+
+        // The edit itself refused, with and without an error body
+        let refusal = Data(#"{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}"#.utf8)
+        UploadStub.reset { _, _ in .init(status: 400, body: refusal) }
+        await #expect(throws: PlaylistCoverError.refused("Request contains an invalid argument.")) {
+            try await client(signedIn).removePlaylistCover(playlistId: "PL123")
+        }
+        UploadStub.reset { _, _ in .init(body: Data(#"{"status":"STATUS_FAILED"}"#.utf8)) }
+        await #expect(throws: PlaylistCoverError.refused(nil)) {
+            try await client(signedIn).removePlaylistCover(playlistId: "PL123")
+        }
+
+        UploadStub.reset()
+        await #expect(throws: PlaylistCoverError.signInRequired) {
+            try await client(.guest).setPlaylistCover(playlistId: "PL123", imageData: image)
+        }
+        await #expect(throws: PlaylistCoverError.emptyImage) {
+            try await client(signedIn).setPlaylistCover(playlistId: "PL123", imageData: Data())
+        }
+        #expect(UploadStub.requests.isEmpty)
+    }
 }

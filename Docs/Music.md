@@ -194,6 +194,17 @@ A file the account already has throws `.alreadyUploaded` (HTTP 409).
 Uploaded tracks play only for their owner through the signed-in web client:
 resolve them with `ClientFallbackChain.uploads` as the request's chain.
 
+### Playlist covers
+
+```swift
+// The account's own playlist, bare or VL… id; the image goes through the same upload service
+try await tube.setPlaylistCover(playlistId: "PL…", imageData: jpeg)
+try await tube.removePlaylistCover(playlistId: "PL…")   // back to YouTube Music's own cover
+```
+
+Failures throw `PlaylistCoverError`; the playlist only changes once the image is accepted.
+`.refused` carries YouTube's reason when it gives one; accounts without a verified phone number get it.
+
 ## Library sync
 
 The sync code (`SwiftyTube/Music/Sync/`) owns library orchestration; your

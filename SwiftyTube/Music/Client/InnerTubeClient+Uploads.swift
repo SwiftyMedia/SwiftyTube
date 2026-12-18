@@ -135,7 +135,7 @@ extension RequestBuilder {
     }
 
     /// The WEB_REMIX headers music.youtube.com sends to upload.youtube.com
-    private static func applyUploadHeaders(to request: inout URLRequest, config: SwiftyTubeConfig, auth: AuthState) {
+    static func applyUploadHeaders(to request: inout URLRequest, config: SwiftyTubeConfig, auth: AuthState) {
         let client = YouTubeClient.webRemix
         request.setValue("application/x-www-form-urlencoded;charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Goog-Api-Format-Version")

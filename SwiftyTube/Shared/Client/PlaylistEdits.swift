@@ -20,6 +20,10 @@ public enum PlaylistEditAction: Sendable {
     /// Move a song so it sits directly before `successorSetVideoId`.
     /// Omit the successor to move it to the end of the playlist.
     case moveVideoBefore(setVideoId: String, successorSetVideoId: String? = nil)
+    /// Make an uploaded image the cover; the blob id comes from the cover upload
+    case setCustomThumbnail(encryptedBlobId: String)
+    /// Back to YouTube Music's own cover
+    case removeCustomThumbnail
 
     public var dictionary: [String: Any] {
         switch self {
@@ -70,8 +74,27 @@ public enum PlaylistEditAction: Sendable {
                 action["movedSetVideoIdSuccessor"] = successor
             }
             return action
+        case .setCustomThumbnail(let encryptedBlobId):
+            return [
+                "action": "ACTION_SET_CUSTOM_THUMBNAIL",
+                "addedCustomThumbnail": [
+                    "imageKey": Self.customThumbnailKey,
+                    "playlistScottyEncryptedBlobId": encryptedBlobId
+                ]
+            ]
+        case .removeCustomThumbnail:
+            return [
+                "action": "ACTION_REMOVE_CUSTOM_THUMBNAIL",
+                "deletedCustomThumbnail": Self.customThumbnailKey
+            ]
         }
     }
+
+    /// The cover slot both thumbnail actions name; edit_playlist refuses them without it
+    private static let customThumbnailKey: [String: String] = [
+        "type": "PLAYLIST_IMAGE_TYPE_CUSTOM_THUMBNAIL",
+        "name": "studio_square_thumbnail"
+    ]
 
     public static func dictionaries(_ actions: [PlaylistEditAction]) -> [[String: Any]] {
         actions.map { $0.dictionary }
