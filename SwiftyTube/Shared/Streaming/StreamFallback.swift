@@ -200,6 +200,66 @@ public enum StreamFallback: Sendable {
         if request.policy.useCache, let cached = await cache.get(videoId: request.videoId) {
             return cached
         }
+        // With a TV sign-in the TV app is asked alongside the chain: a Premium account can get better audio there
+        async let tvStream = signedInTVStream(request, using: innerTube, providers: providers)
+        let baseline: Result<PlaybackResult, Error>
+        do {
+            baseline = .success(try await resolveChain(request, using: innerTube, cache: cache, providers: providers))
+        } catch {
+            baseline = .failure(error)
+        }
+        guard let upgrade = await tvStream,
+              upgrade.bitrate > (try? baseline.get())?.bitrate ?? 0
+        else { return try baseline.get() }
+        SwiftyTubeLog.notice("TV sign-in has a better stream: itag \(upgrade.itag) at \(upgrade.bitrate / 1000) kbps")
+        if request.policy.storeInCache {
+            await cache.set(videoId: request.videoId, result: upgrade)
+        }
+        return upgrade
+    }
+
+    /// The token, for songs the TV app can play at the quality the user asked for
+    private static func tvSignInToken(for request: StreamResolveRequest, providers: StreamResolveProviders) async -> String? {
+        guard let source = providers.tvAccessToken,
+              !request.options.forDownload, !request.options.preferVideo,
+              [.auto, .high].contains(request.options.audioQuality),
+              request.chain.contains(where: { $0.client == .tvHtml5 }) else { return nil }
+        return await source()
+    }
+
+    /// The TV app's stream for the signed-in account, or nil when signed out or it has none that opens
+    private static func signedInTVStream(
+        _ request: StreamResolveRequest,
+        using innerTube: InnerTubeClient,
+        providers: StreamResolveProviders
+    ) async -> PlaybackResult? {
+        guard let token = await tvSignInToken(for: request, providers: providers) else { return nil }
+        var options = request.options
+        options.tvAccessToken = token
+        do {
+            let result = try await StreamResolver.resolve(
+                videoId: request.videoId, client: .tvHtml5, using: innerTube, options: options, providers: providers
+            )
+            let mime = result.mimeType.lowercased()
+            if request.policy.preferAAC, !(mime.contains("mp4a") || mime.contains("aac")) { return nil }
+            if request.policy.validateStreams, !(await StreamResolver.validateStream(url: result.streamUrl)) {
+                SwiftyTubeLog.debug("TV sign-in stream failed the Range check")
+                return nil
+            }
+            return result
+        } catch {
+            SwiftyTubeLog.debug("TV sign-in stream unavailable: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// The fallback chain itself, first valid URL wins
+    private static func resolveChain(
+        _ request: StreamResolveRequest,
+        using innerTube: InnerTubeClient,
+        cache: StreamCache,
+        providers: StreamResolveProviders
+    ) async throws -> PlaybackResult {
 
         var poTokens: PoTokenPrefetch?
         if let provider = providers.poTokenProvider,
@@ -220,8 +280,9 @@ public enum StreamFallback: Sendable {
         var nonAACFallback: PlaybackResult?
         var preparer = providers.preparer()
         var progress = ChainProgress(retired: innerTube.retiredClients)
+        let failing = innerTube.failingClients
 
-        for entry in request.chain {
+        for entry in failing.ordered(request.chain) {
             if progress.shouldSkip(entry.client) { continue }
             preparer.start(for: entry.client)
             var options = request.options
@@ -256,6 +317,7 @@ public enum StreamFallback: Sendable {
                         )
                         guard valid else {
                             trusted.failed(entry.client)
+                            failing.failed(entry.client, urlRejected: true)
                             lastError = StreamError.validationFailed(result.clientName)
                             SwiftyTubeLog.debug("\(result.clientName) Range validation failed, trying next")
                             continue
@@ -272,6 +334,7 @@ public enum StreamFallback: Sendable {
                     }
                 }
 
+                failing.succeeded(entry.client)
                 if request.policy.preferAAC {
                     let mime = result.mimeType.lowercased()
                     if !(mime.contains("mp4a") || mime.contains("aac")) {
@@ -288,7 +351,7 @@ public enum StreamFallback: Sendable {
             } catch {
                 lastError = error
                 SwiftyTubeLog.error("\(entry.client.clientName) failed: \(error.localizedDescription)")
-                progress.note(error, from: entry.client)
+                progress.note(error, from: entry.client, failing: failing)
             }
         }
 
@@ -340,11 +403,12 @@ public enum StreamFallback: Sendable {
         var lastError: Error?
         var preparer = providers.preparer()
         var progress = ChainProgress(retired: innerTube.retiredClients)
+        let failing = innerTube.failingClients
         if request.chain.needsVisitorData {
             await innerTube.primeVisitorData()
         }
 
-        for entry in request.chain {
+        for entry in failing.ordered(request.chain) {
             if progress.shouldSkip(entry.client) { continue }
             preparer.start(for: entry.client)
             let clientName = entry.client.clientName
@@ -444,6 +508,7 @@ public enum StreamFallback: Sendable {
 
                 if let candidate {
                     if await videoOpens(candidate.videoURL, from: entry, request: request, using: innerTube) {
+                        failing.succeeded(entry.client)
                         return ResolvedVideoStream(
                             stream: candidate.stream,
                             isLive: false,
@@ -452,6 +517,7 @@ public enum StreamFallback: Sendable {
                         )
                     }
                     lastError = StreamError.validationFailed(clientName)
+                    failing.failed(entry.client, urlRejected: true)
                 }
 
                 if let hlsURL, !hlsURL.isEmpty {
@@ -467,7 +533,7 @@ public enum StreamFallback: Sendable {
             } catch {
                 lastError = error
                 SwiftyTubeLog.error("Video resolution failed for \(clientName): \(error)")
-                progress.note(error, from: entry.client)
+                progress.note(error, from: entry.client, failing: failing)
             }
         }
 

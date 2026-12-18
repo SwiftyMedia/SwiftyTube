@@ -1,0 +1,117 @@
+//
+//  YouTubeMusicPlaylistParserTests.swift
+//  SwiftyTube
+//
+//  Created by 686udjie on 18/12/2026.
+//
+
+import Foundation
+import Testing
+
+@testable import SwiftyTube
+
+private func playlistJSON(_ json: String) -> [String: Any] {
+    // swiftlint:disable:next force_try force_cast
+    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+}
+
+/// A browse response whose first section item is `item`
+private func playlistPage(_ item: String) -> [String: Any] {
+    playlistJSON(#"""
+    { "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+      "sectionListRenderer": { "contents": [\#(item)] }
+    } } }] } } }
+    """#)
+}
+
+/// A playlist track row as `fetchPlaylistRows` returns it
+private func row(_ videoId: String, length: String) -> [String: Any] {
+    playlistJSON(#"""
+    { "musicResponsiveListItemRenderer": {
+      "playlistItemData": { "videoId": "\#(videoId)", "playlistSetVideoId": "set-\#(videoId)" },
+      "fixedColumns": [{ "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "\#(length)" }] } } }],
+      "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song \#(videoId)" }] } } }]
+    } }
+    """#)
+}
+
+@Suite("YouTube Music playlist parser")
+struct YouTubeMusicPlaylistParserTests {
+    @Test("Responsive header and rows from every page")
+    func responsiveHeader() {
+        let firstPage = playlistPage(#"""
+        { "musicResponsiveHeaderRenderer": {
+          "title": { "runs": [{ "text": "Road Trip" }] },
+          "description": { "runs": [{ "text": "Songs for driving" }] },
+          "straplineTextOne": { "runs": [
+            { "text": "Curator", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCcurator" } } }
+          ] },
+          "secondSubtitle": { "runs": [{ "text": "120 songs" }, { "text": " • " }, { "text": "6+ hours" }] },
+          "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "art" }] } } }
+        } }
+        """#)
+        let rows = [row("a", length: "3:00"), row("b", length: "2:30"), ["continuationItemRenderer": [String: Any]()]]
+        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: rows)
+        #expect(page.title == "Road Trip")
+        #expect(page.descriptionText == "Songs for driving")
+        #expect(page.authorName == "Curator")
+        #expect(page.authorBrowseId == "UCcurator")
+        #expect(page.thumbnailUrl == "art")
+        #expect(page.songCount == 120)
+        #expect(page.duration == 330)
+        #expect(page.songs.map(\.setVideoId) == ["set-a", "set-b"])
+        #expect(!page.isEditable)
+    }
+
+    @Test("Editable header supplies the inner header, facepile author and editability")
+    func editableHeader() {
+        let firstPage = playlistPage(#"""
+        { "itemSectionRenderer": { "contents": [{ "musicEditablePlaylistDetailHeaderRenderer": {
+          "header": { "musicResponsiveHeaderRenderer": {
+            "title": { "runs": [{ "text": "Mine" }] },
+            "facepile": { "avatarStackViewModel": {
+              "text": { "content": "Me" },
+              "avatars": [{ "avatarViewModel": { "image": { "sources": [{ "url": "avatar" }] } } }],
+              "rendererContext": { "commandContext": { "onTap": { "innertubeCommand": {
+                "browseEndpoint": { "browseId": "UCme" }
+              } } } }
+            } },
+            "secondSubtitle": { "runs": [{ "text": "2 songs" }, { "text": " • " }, { "text": "7 minutes" }] }
+          } }
+        } }] } }
+        """#)
+        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: [])
+        #expect(page.title == "Mine")
+        #expect(page.authorName == "Me")
+        #expect(page.authorBrowseId == "UCme")
+        #expect(page.authorAvatarUrl == "avatar")
+        #expect(page.songCount == 2)
+        #expect(page.duration == 420)
+        #expect(page.isEditable)
+    }
+
+    @Test("Top-level detail header falls back to the linked subtitle author")
+    func subtitleAuthor() {
+        let firstPage = playlistJSON(#"""
+        { "header": { "musicDetailHeaderRenderer": {
+          "title": { "runs": [{ "text": "Mix" }] },
+          "subtitle": { "runs": [
+            { "text": "Playlist" }, { "text": " • " },
+            { "text": "Someone", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCsomeone" } } }
+          ] },
+          "secondSubtitle": { "runs": [{ "text": "1 hour" }] }
+        } } }
+        """#)
+        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: [row("c", length: "1:00")])
+        #expect(page.authorName == "Someone")
+        #expect(page.authorBrowseId == "UCsomeone")
+        #expect(page.songCount == 1)
+        #expect(page.duration == 60)
+    }
+
+    @Test("Page without a header keeps defaults")
+    func noHeader() {
+        let page = YouTubeMusicPlaylistParser.page(firstPage: [:], rows: [])
+        #expect(page == YouTubeMusicPlaylistPage())
+    }
+}

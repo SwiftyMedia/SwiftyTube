@@ -69,6 +69,13 @@ struct PlaylistEditsTests {
         }
     }
 
+    @Test("Adding a playlist sends its bare id")
+    func addPlaylistAction() {
+        let action = PlaylistEditAction.addPlaylist(playlistId: "VLPLsource").dictionary
+        #expect(action["action"] as? String == "ACTION_ADD_PLAYLIST")
+        #expect(action["addedFullListId"] as? String == "PLsource")
+    }
+
     @Test("Move actions carry predecessor/successor ids")
     func moveActions() {
         let after = PlaylistEditAction.moveVideoAfter(

@@ -86,6 +86,69 @@ final class TrustedClients: Sendable {
     }
 }
 
+/// Clients that keep failing (errors, URLs that don't open; not YouTube's answers about a video) go last for a while
+final class FailingClients: Sendable {
+    static let failuresBeforeCooldown = 2
+    static let cooldown: Duration = .seconds(120)
+    /// A URL that didn't open says more about the client than an error does
+    static let rejectedURLCooldown: Duration = .seconds(600)
+    /// Failures older than this are forgotten, so a client isn't demoted forever
+    static let memory: Duration = .seconds(600)
+
+    private struct Health {
+        var consecutiveFailures: Int
+        var lastFailure: ContinuousClock.Instant
+        var cooldownUntil: ContinuousClock.Instant
+    }
+
+    private let health = OSAllocatedUnfairLock<[YouTubeClient: Health]>(initialState: [:])
+    private let now: @Sendable () -> ContinuousClock.Instant
+
+    init(now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.now = now
+    }
+
+    func isCoolingDown(_ client: YouTubeClient) -> Bool {
+        let now = now()
+        return health.withLock { $0[client].map { now < $0.cooldownUntil } ?? false }
+    }
+
+    /// The chain in its own order, with clients cooling down moved to the end
+    func ordered(_ chain: [FallbackClient]) -> [FallbackClient] {
+        let cooling = chain.filter { isCoolingDown($0.client) }
+        guard !cooling.isEmpty, cooling.count < chain.count else { return chain }
+        SwiftyTubeLog.debug("Trying \(cooling.map(\.client.clientName).joined(separator: ", ")) last after repeated failures")
+        return chain.filter { !isCoolingDown($0.client) } + cooling
+    }
+
+    func succeeded(_ client: YouTubeClient) {
+        health.withLock { _ = $0.removeValue(forKey: client) }
+    }
+
+    func failed(_ client: YouTubeClient, urlRejected: Bool = false) {
+        let now = now()
+        let startedCooldown = health.withLock { health -> Bool in
+            var entry = health[client].flatMap { now - $0.lastFailure < Self.memory ? $0 : nil }
+                ?? Health(consecutiveFailures: 0, lastFailure: now, cooldownUntil: now)
+            entry.consecutiveFailures += 1
+            entry.lastFailure = now
+            let cooldown: Duration? = urlRejected ? Self.rejectedURLCooldown
+                : entry.consecutiveFailures >= Self.failuresBeforeCooldown ? Self.cooldown : nil
+            let wasCooling = now < entry.cooldownUntil
+            if let cooldown { entry.cooldownUntil = max(entry.cooldownUntil, now + cooldown) }
+            health[client] = entry
+            return !wasCooling && now < entry.cooldownUntil
+        }
+        if startedCooldown {
+            SwiftyTubeLog.notice("\(client.clientName) keeps failing; trying it last for a while")
+        }
+    }
+
+    func removeAll() {
+        health.withLock { $0.removeAll() }
+    }
+}
+
 /// Per-resolve bookkeeping shared by the fallback loops.
 struct ChainProgress {
     private let retired: RetiredClients
@@ -103,8 +166,9 @@ struct ChainProgress {
         return rateLimited && !client.useWebPoTokens
     }
 
-    /// Records what a failed client's answer says about the rest.
-    mutating func note(_ error: Error, from client: YouTubeClient) {
+    /// Records what a failed client's answer says about the rest, and about the client itself
+    mutating func note(_ error: Error, from client: YouTubeClient, failing: FailingClients? = nil) {
+        if case StreamError.unplayable = error {} else { failing?.failed(client) }
         switch UnplayableKind(error: error) {
         case .rateLimited:
             if !rateLimited {

@@ -1,0 +1,109 @@
+//
+//  YouTubeMusicAlbumParserTests.swift
+//  SwiftyTube
+//
+//  Created by 686udjie on 18/12/2026.
+//
+
+import Foundation
+import Testing
+
+@testable import SwiftyTube
+
+private func albumJSON(_ json: String) -> [String: Any] {
+    // swiftlint:disable:next force_try force_cast
+    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+}
+
+/// An album track row without artwork of its own
+private func trackRow(_ videoId: String, title: String, length: String) -> String {
+    #"""
+    { "musicResponsiveListItemRenderer": {
+      "playlistItemData": { "videoId": "\#(videoId)" },
+      "fixedColumns": [{ "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "\#(length)" }] } } }],
+      "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "\#(title)" }] } } }]
+    } }
+    """#
+}
+
+@Suite("YouTube Music album parser")
+struct YouTubeMusicAlbumParserTests {
+    @Test("Two-column page reads the responsive header and secondary track shelf")
+    func twoColumnAlbum() {
+        let json = albumJSON(#"""
+        {
+          "contents": { "twoColumnBrowseResultsRenderer": {
+            "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+              { "musicResponsiveHeaderRenderer": {
+                "title": { "runs": [{ "text": "Great Album" }] },
+                "straplineTextOne": { "runs": [
+                  { "text": "Band", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCband" } } }
+                ] },
+                "subtitle": { "runs": [{ "text": "Album" }, { "text": " • " }, { "text": "2021" }] },
+                "secondSubtitle": { "runs": [{ "text": "2021" }, { "text": " • " }, { "text": "12 songs" }, { "text": " • " }, { "text": "45:30" }] },
+                "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "cover" }] } } }
+              } }
+            ] } } } }],
+            "secondaryContents": { "sectionListRenderer": { "contents": [
+              { "musicShelfRenderer": { "contents": [
+                \#(trackRow("t1", title: "One", length: "3:00")),
+                \#(trackRow("t2", title: "Two", length: "4:00"))
+              ] } }
+            ] } }
+          } },
+          "microformat": { "microformatDataRenderer": { "urlCanonical": "https://music.youtube.com/playlist?list=OLAK5uy_album" } }
+        }
+        """#)
+        let page = YouTubeMusicAlbumParser.page(in: json)
+        #expect(page.title == "Great Album")
+        #expect(page.artists == [ArtistCredit(name: "Band", browseId: "UCband")])
+        #expect(page.year == 2021)
+        #expect(page.songCount == 12)
+        #expect(page.duration == 2730)
+        #expect(page.thumbnailUrl == "cover")
+        #expect(page.playlistId == "OLAK5uy_album")
+        #expect(page.songs.map(\.videoId) == ["t1", "t2"])
+        #expect(page.songs.map(\.thumbnailUrl) == ["cover", "cover"])
+    }
+
+    @Test("Legacy page reads the detail header, menu playlist and counts tracks")
+    func legacyAlbum() {
+        let json = albumJSON(#"""
+        {
+          "header": { "musicDetailHeaderRenderer": {
+            "title": { "runs": [{ "text": "Old Album" }] },
+            "subtitle": { "runs": [
+              { "text": "Album" }, { "text": " • " },
+              { "text": "Singer", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCsinger" } } }, { "text": " • " },
+              { "text": "1999" }
+            ] },
+            "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "old-cover" }] } } },
+            "menu": { "menuRenderer": { "items": [
+              { "menuNavigationItemRenderer": { "navigationEndpoint": { "watchEndpoint": { "playlistId": "OLAK5uy_old" } } } }
+            ] } }
+          } },
+          "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+            "contents": [{ "musicPlaylistShelfRenderer": { "contents": [\#(trackRow("o1", title: "First", length: "2:00"))] } }]
+          } } } }] } }
+        }
+        """#)
+        let page = YouTubeMusicAlbumParser.page(in: json)
+        #expect(page.title == "Old Album")
+        #expect(page.artists == [ArtistCredit(name: "Singer", browseId: "UCsinger")])
+        #expect(page.year == nil)
+        #expect(page.thumbnailUrl == "old-cover")
+        #expect(page.playlistId == "OLAK5uy_old")
+        #expect(page.songCount == 1)
+        #expect(page.songs.first?.title == "First")
+        #expect(page.songs.first?.duration == 120)
+        #expect(page.songs.first?.thumbnailUrl == "old-cover")
+    }
+
+    @Test("Page without a header has no title and no tracks")
+    func emptyPage() {
+        let page = YouTubeMusicAlbumParser.page(in: [:])
+        #expect(page.title == nil)
+        #expect(page.songs.isEmpty)
+        #expect(page.songCount == 0)
+    }
+}

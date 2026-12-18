@@ -1,0 +1,181 @@
+//
+//  YouTubeMusicItemParserTests.swift
+//  SwiftyTube
+//
+//  Created by 686udjie on 18/12/2026.
+//
+
+import Foundation
+import Testing
+
+@testable import SwiftyTube
+
+private func itemJSON(_ json: String) -> [String: Any] {
+    // swiftlint:disable:next force_try force_cast
+    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+}
+
+/// A two-row card pointing at a browse page of `pageType`
+private func card(browseId: String, pageType: String, subtitle: String = #"{"runs": [{"text": "Owner"}]}"#) -> [String: Any] {
+    itemJSON(#"""
+    {
+      "title": { "runs": [{ "text": "Card" }] },
+      "subtitle": \#(subtitle),
+      "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "small" }, { "url": "large" }] } } },
+      "navigationEndpoint": { "browseEndpoint": {
+        "browseId": "\#(browseId)",
+        "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "\#(pageType)" } }
+      } }
+    }
+    """#)
+}
+
+@Suite("YouTube Music item parser")
+struct YouTubeMusicItemParserTests {
+    @Test("List row yields song with credits, album column, stats and entry id")
+    func listRowSong() throws {
+        let row = itemJSON(#"""
+        {
+          "playlistItemData": { "videoId": "v1", "playlistSetVideoId": "set1" },
+          "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "t-small" }, { "url": "t-large" }] } } },
+          "badges": [{ "musicInlineBadgeRenderer": { "icon": { "iconType": "MUSIC_EXPLICIT_BADGE" } } }],
+          "fixedColumns": [{ "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "3:25" }] } } }],
+          "navigationEndpoint": { "watchEndpoint": {
+            "videoId": "v1", "playlistId": "PL1",
+            "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } }
+          } },
+          "flexColumns": [
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song" }] } } },
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+              { "text": "Song" }, { "text": " • " },
+              { "text": "Artist A", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCa" } } },
+              { "text": " & " },
+              { "text": "Artist B - Topic" }, { "text": " • " },
+              { "text": "1.2M views" }, { "text": " • " }, { "text": "2019" }
+            ] } } },
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+              { "text": "The Album", "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_1" } } }
+            ] } } }
+          ]
+        }
+        """#)
+        let song = try #require(YouTubeMusicItemParser.song(row))
+        #expect(song.videoId == "v1")
+        #expect(song.title == "Song")
+        #expect(song.artists == [ArtistCredit(name: "Artist A", browseId: "UCa"), ArtistCredit(name: "Artist B", browseId: nil)])
+        #expect(song.album == "The Album")
+        #expect(song.albumId == "MPREb_1")
+        #expect(song.duration == 205)
+        #expect(song.thumbnailUrl == "t-large")
+        #expect(song.isExplicit)
+        #expect(song.playlistId == "PL1")
+        #expect(song.viewCount == 1_200_000)
+        #expect(song.year == 2019)
+        #expect(!song.isVideo)
+        #expect(song.musicVideoType == "MUSIC_VIDEO_TYPE_ATV")
+        #expect(song.setVideoId == "set1")
+    }
+
+    @Test("Subtitle credits skip the leading type label and flag videos")
+    func listRowVideo() throws {
+        let row = itemJSON(#"""
+        { "videoId": "v2",
+          "fixedColumns": [{ "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "4:01" }] } } }],
+          "flexColumns": [
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Track" }] } } },
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+              { "text": "Video" }, { "text": " • " }, { "text": "Singer" }
+            ] } } }
+          ]
+        }
+        """#)
+        let song = try #require(YouTubeMusicItemParser.song(row))
+        #expect(song.artists.map(\.name) == ["Singer"])
+        #expect(song.album == nil)
+        #expect(song.duration == 241)
+        #expect(song.isVideo)
+        #expect(song.thumbnailUrl == nil)
+    }
+
+    @Test("Watch-only card is a song with album link and credits from the subtitle")
+    func twoRowSong() throws {
+        let renderer = itemJSON(#"""
+        {
+          "title": { "runs": [{ "text": "Single" }] },
+          "subtitle": { "runs": [
+            { "text": "Song" }, { "text": " • " },
+            { "text": "Band", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCband" } } }, { "text": " • " },
+            { "text": "LP", "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_lp" } } }
+          ] },
+          "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "art" }] } } },
+          "navigationEndpoint": { "watchEndpoint": { "videoId": "w1" } }
+        }
+        """#)
+        let item = try #require(YouTubeMusicItemParser.twoRowItem(renderer))
+        guard case .song(let song) = item else {
+            Issue.record("Expected a song, got \(item)")
+            return
+        }
+        #expect(song.videoId == "w1")
+        #expect(song.title == "Single")
+        #expect(song.artists == [ArtistCredit(name: "Band", browseId: "UCband")])
+        #expect(song.album == "LP")
+        #expect(song.albumId == "MPREb_lp")
+        #expect(song.thumbnailUrl == "art")
+    }
+
+    @Test("Cards are typed by their browse page type")
+    func cardTypes() {
+        let album = YouTubeMusicItemParser.twoRowItem(card(browseId: "MPREb_a", pageType: "MUSIC_PAGE_TYPE_ALBUM"))
+        #expect(album == .album(YouTubeMusicAlbum(browseId: "MPREb_a", title: "Card", thumbnailUrl: "large")))
+        let artist = YouTubeMusicItemParser.twoRowItem(card(browseId: "UCx", pageType: "MUSIC_PAGE_TYPE_ARTIST"))
+        #expect(artist == .artist(YouTubeMusicArtist(browseId: "UCx", name: "Card", thumbnailUrl: "large")))
+        let playlist = YouTubeMusicItemParser.twoRowItem(card(browseId: "VLPL1", pageType: "MUSIC_PAGE_TYPE_PLAYLIST"))
+        #expect(playlist == .playlist(YouTubeMusicPlaylist(browseId: "VLPL1", title: "Card", author: "Owner", thumbnailUrl: "large")))
+        let podcast = YouTubeMusicItemParser.twoRowItem(card(browseId: "MPSP1", pageType: "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"))
+        #expect(podcast == .podcast(YouTubeMusicPodcast(browseId: "MPSP1", title: "Card", thumbnailUrl: "large")))
+        #expect(YouTubeMusicItemParser.twoRowItem(card(browseId: "X", pageType: "MUSIC_PAGE_TYPE_UNKNOWN")) == nil)
+    }
+
+    @Test("Episode row reads views and date from its subtitle")
+    func episodeRow() throws {
+        let row = itemJSON(#"""
+        {
+          "videoId": "e1",
+          "title": { "runs": [{ "text": "Episode One" }] },
+          "description": { "runs": [{ "text": "About it" }] },
+          "playbackProgress": { "musicPlaybackProgressRenderer": { "durationText": { "runs": [{ "text": "1 hr 2 min" }] } } },
+          "flexColumns": [
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Episode One" }] } } },
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+              { "text": "Mar 3, 2026" }, { "text": " • " }, { "text": "12K views" }
+            ] } } }
+          ]
+        }
+        """#)
+        let episode = try #require(YouTubeMusicItemParser.episode(row))
+        #expect(episode.title == "Episode One")
+        #expect(episode.duration == 3720)
+        #expect(episode.publishDate == "Mar 3, 2026")
+        #expect(episode.viewsText == "12K views")
+        #expect(episode.descriptionText == "About it")
+    }
+
+    @Test("Shelf contents keep cards and song rows and drop other shapes")
+    func itemsInContents() {
+        let contents: [[String: Any]] = [
+            ["musicTwoRowItemRenderer": card(browseId: "UCx", pageType: "MUSIC_PAGE_TYPE_ARTIST")],
+            ["musicResponsiveListItemRenderer": ["videoId": "v3", "flexColumns": [[String: Any]]()]],
+            ["musicResponsiveListItemRenderer": ["flexColumns": [[String: Any]]()]],
+            ["messageRenderer": [String: Any]()]
+        ]
+        let items = YouTubeMusicItemParser.items(in: contents)
+        #expect(items.count == 2)
+        guard case .song(let song) = items.last else {
+            Issue.record("Expected a song row last")
+            return
+        }
+        #expect(song.videoId == "v3")
+        #expect(song.title == "Unknown")
+    }
+}

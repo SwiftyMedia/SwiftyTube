@@ -11,6 +11,8 @@ import Foundation
 public struct StreamResolveOptions: Sendable {
     /// PoToken for web clients (playerRequestPoToken).
     public var poToken: String?
+    /// Set by the TV sign-in upgrade only; the player request then uses the TV account
+    public var tvAccessToken: String?
     /// PoToken appended to stream URLs (`&pot=`).
     public var streamingDataPoToken: String?
     /// Caller-preferred format (used when still present in the response).
@@ -75,6 +77,8 @@ public struct StreamResolveProviders: Sendable {
     /// wait and InnerTube request. Resolves that a direct client answers
     /// never fire it.
     public var prepare: (@Sendable () async -> Void)?
+    /// A current TV sign-in access token, or nil when signed out; see `StreamFallback.resolveFirstValid`
+    public var tvAccessToken: (@Sendable () async -> String?)?
 
     public init(
         signatureTimestamp: (@Sendable () async -> Int?)? = nil,
@@ -178,7 +182,8 @@ public enum StreamResolver: Sendable {
             client: client,
             options: PlayerRequestOptions(
                 signatureTimestamp: signatureTimestamp,
-                poToken: options.poToken
+                poToken: options.poToken,
+                tvAccessToken: options.tvAccessToken
             )
         )
 

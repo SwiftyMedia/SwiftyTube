@@ -14,7 +14,8 @@ enum RequestBuilder: Sendable {
         endpoint: String,
         body: [String: Any],
         client: YouTubeClient,
-        auth: AuthState
+        auth: AuthState,
+        bearerToken: String? = nil
     ) -> URLRequest {
         let url = config.service.baseURL.appendingPathComponent(endpoint)
         var request = URLRequest(url: url)
@@ -32,7 +33,10 @@ enum RequestBuilder: Sendable {
             request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
         }
 
-        if client.loginSupported {
+        if let bearerToken {
+            // The TV sign-in stands in for the cookies, which would name a different session
+            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        } else if client.loginSupported {
             // YouTube's web client expects the active Google account index on
             // authenticated InnerTube requests. Must match the account the
             // cookies belong to in multi-login profiles, else mutations 401.
