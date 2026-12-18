@@ -218,6 +218,14 @@ public enum StreamFallback: Sendable {
         return upgrade
     }
 
+    /// Whether a failure could mean the formats are only reachable through SABR
+    private static func isSabrOnlyAnswer(_ error: Error) -> Bool {
+        switch error as? StreamError {
+        case .noStreamUrl, .noStreams: true
+        default: false
+        }
+    }
+
     /// The token, for songs the TV app can play at the quality the user asked for
     private static func tvSignInToken(for request: StreamResolveRequest, providers: StreamResolveProviders) async -> String? {
         guard let source = providers.tvAccessToken,
@@ -349,6 +357,25 @@ public enum StreamFallback: Sendable {
                 }
                 return result
             } catch {
+                // A web client's answer can be SABR only: formats with neither a URL nor a cipher
+                if entry.client.useWebPoTokens, !request.options.forDownload, isSabrOnlyAnswer(error) {
+                    do {
+                        if let sabr = try await resolveSabr(
+                            videoId: request.videoId, client: entry.client, using: innerTube, options: options, providers: providers
+                        ) {
+                            failing.succeeded(entry.client)
+                            if request.policy.storeInCache {
+                                await cache.set(videoId: request.videoId, result: sabr)
+                            }
+                            return sabr
+                        }
+                    } catch {
+                        lastError = error
+                        SwiftyTubeLog.error("\(entry.client.clientName) SABR failed: \(error.localizedDescription)")
+                        progress.note(error, from: entry.client, failing: failing)
+                        continue
+                    }
+                }
                 lastError = error
                 SwiftyTubeLog.error("\(entry.client.clientName) failed: \(error.localizedDescription)")
                 progress.note(error, from: entry.client, failing: failing)

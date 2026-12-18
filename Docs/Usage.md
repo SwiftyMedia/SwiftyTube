@@ -499,6 +499,22 @@ The size of a resolved stream, from a HEAD request (googlevideo URLs only):
 let bytes = await tube.mediaContentLength(of: URL(string: result.streamUrl)!)   // nil if unknown
 ```
 
+### SABR
+
+A web client (WEB_REMIX, WEB) can answer with SABR only: formats with neither
+a URL nor a cipher, plus a `serverAbrStreamingUrl`. `resolveFirstValid` then
+streams the audio through `SabrProxy`, which serves it to the player as one
+ordinary file on `127.0.0.1` with Range support, so seeking works. The
+returned `streamUrl` is that local URL. Downloads don't use it.
+
+```swift
+// The same thing on its own; nil when the response has no SABR stream
+let result = try await StreamFallback.resolveSabr(videoId: id, using: tube, providers: providers)
+await SabrProxy.shared.stop()   // ends every session and frees their memory
+```
+
+The GVS PoToken is minted only if googlevideo asks for one.
+
 ### TV sign-in
 
 A Google sign-in as the YouTube TV app, entered on another device. Stream
