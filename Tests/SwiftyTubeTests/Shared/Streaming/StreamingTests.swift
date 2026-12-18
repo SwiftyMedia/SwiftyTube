@@ -54,6 +54,18 @@ struct StreamingTests {
         #expect(FormatSelector.bestVideoFormat(from: [dash]) == nil)
     }
 
+    @Test("Hostile video sizes don't crash the video choice")
+    func hostileVideoSize() {
+        let huge = decodeFormat(#"""
+            {"itag":22,"mimeType":"video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"","audioChannels":2,"url":"https://example/h",
+             "width":9223372036854775807,"height":9223372036854775807}
+            """#)
+        let muxed = decodeFormat(
+            #"{"itag":18,"mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","width":640,"height":360,"audioChannels":2,"url":"https://example/m"}"#
+        )
+        #expect(FormatSelector.bestVideoFormat(from: [huge, muxed]) != nil)
+    }
+
     @Test("Fallback chain covers direct-URL and web clients")
     func fallbackChain() {
         #expect(ClientFallbackChain.preferred.count == 9)

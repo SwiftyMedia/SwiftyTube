@@ -208,9 +208,6 @@ final class SabrUmpProcessor {
             throw SabrError("SABR pending media exceeded \(maxPendingMediaBytes) bytes")
         }
         pendingMediaBytes += Int64(payload)
-        if segment.data.isEmpty, segment.header.contentLength > 0 {
-            segment.data.reserveCapacity(Int(segment.header.contentLength))
-        }
         segment.data.append(contentsOf: data[position ..< to])
     }
 

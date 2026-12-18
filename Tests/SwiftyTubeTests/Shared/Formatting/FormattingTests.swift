@@ -20,6 +20,28 @@ struct FormattingTests {
         #expect(DurationFormat.playbackTime(3599) == "59:59")
         #expect(DurationFormat.playbackTime(3600) == "1:00:00")
         #expect(DurationFormat.playbackTime(5601) == "1:33:21")
+        #expect(DurationFormat.playbackTime(-1e300) == "0:00")
+        #expect(DurationFormat.playbackTime(.nan) == "0:00")
+        #expect(!DurationFormat.playbackTime(1e300).isEmpty)
+    }
+
+    @Test("Spoken durations sum their parts and return nil on overflow")
+    func parseSpoken() {
+        #expect(DurationFormat.parseSpoken("1 hr 23 mins") == 4980)
+        #expect(DurationFormat.parseSpoken("45 mins") == 2700)
+        #expect(DurationFormat.parseSpoken("2 hours") == 7200)
+        #expect(DurationFormat.parseSpoken("Mar 3, 2026") == nil)
+        #expect(DurationFormat.parseSpoken("9223372036854775807 hr") == nil)
+        #expect(DurationFormat.parseSpoken("99999999999999999999 sec") == nil)
+        #expect(DurationFormat.parseSpoken("9223372036854775807 sec 1 sec") == nil)
+    }
+
+    @Test("Compact counts scale by suffix and return nil when they don't fit")
+    func parseCompactCount() {
+        #expect(CountFormat.parseCompactCount("1.2M views") == 1_200_000)
+        #expect(CountFormat.parseCompactCount("12,345 views") == 12_345)
+        #expect(CountFormat.parseCompactCount("99999999999999999999T views") == nil)
+        #expect(CountFormat.parseCompactCount("\(String(repeating: "9", count: 400)) views") == nil)
     }
 
     @Test("Clock parsing is anchored so counts never read as durations")
@@ -37,6 +59,9 @@ struct FormattingTests {
         #expect(DurationFormat.parseRendererDuration([:]) == 0)
         #expect(DurationFormat.parseRendererDuration(["lengthSeconds": "200"]) == 200)
         #expect(DurationFormat.parseRendererDuration(["lengthSeconds": 200]) == 200)
+        #expect(DurationFormat.parseRendererDuration(["lengthSeconds": "-5"]) == 0)
+        #expect(DurationFormat.parseRendererDuration(["lengthSeconds": -5]) == 0)
+        #expect(DurationFormat.parseRendererDuration(["lengthSeconds": "99999999999999999999"]) == 0)
         #expect(
             DurationFormat.parseRendererDuration(["lengthText": ["runs": [["text": "3:25"]]]]) == 205
         )

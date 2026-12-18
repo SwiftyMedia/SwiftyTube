@@ -50,7 +50,7 @@ extension SabrStreamSession {
             state.protectionMaxRetries = maxRetries >= 0 ? maxRetries : nil
             if status >= Limits.protectionRequired { state.terminalProtection = true }
         case .error(let type, let code):
-            throw SabrError("SABR error \(type ?? "") (\(code))")
+            throw SabrError(Self.errorMessage(type: type, code: code))
         case .reloadPlayerResponse:
             throw SabrError("SABR requested a fresh player response", kind: .reloadPlayerResponse)
         case .endOfTrack:
@@ -64,7 +64,7 @@ extension SabrStreamSession {
             state.initSegmentCount += 1
             if state.initSegmentCount > 1 { throw SabrError("SABR returned duplicate initialization segments") }
             guard !initSegmentEmitted else { return }
-            try await onChunk(chunk(segment))
+            try await onChunk(try chunk(segment))
             initSegmentEmitted = true
             cumulativeStreamBytes += Int64(segment.data.count)
             try await emitAvailableMediaSegments(state, onChunk)
@@ -143,7 +143,7 @@ extension SabrStreamSession {
            segment.header.startMs - state.requestPlayerTimeMs > Limits.startTimeToleranceMs || endMs <= state.requestPlayerTimeMs {
             throw SabrError("SABR first media segment does not cover the requested start")
         }
-        try await onChunk(chunk(segment))
+        try await onChunk(try chunk(segment))
         if firstSequenceNumber == nil { firstSequenceNumber = segment.header.sequenceNumber }
         lastSequenceNumber = segment.header.sequenceNumber
         playerTimeMs = max(playerTimeMs, endMs)
@@ -218,8 +218,12 @@ extension SabrStreamSession {
         try await emitReadyMediaSegments(state, initialSeekSequence: seek, onChunk)
     }
 
-    func chunk(_ segment: SabrSegment) -> SabrChunk {
+    /// The segment as a chunk; throws when its byte range does not fit in an `Int64`
+    func chunk(_ segment: SabrSegment) throws -> SabrChunk {
         let header = segment.header
+        guard header.startRange >= 0, header.startRange <= Int64.max - Int64(segment.data.count) else {
+            throw SabrError("SABR segment has an invalid byte range")
+        }
         return SabrChunk(
             data: segment.data,
             startRange: header.startRange,
@@ -245,6 +249,7 @@ extension SabrStreamSession {
             protectionRetryCount = 0
             protectionRetryLimit = nil
             omittedAllowancePending = false
+            omittedProtectionPendingCount = 0
         }
         if protectionPending, !required {
             protectionRetryCount += 1
@@ -288,6 +293,15 @@ extension SabrStreamSession {
                 + "readahead=\(minAudioReadaheadMs)..\(targetAudioReadaheadMs), backoff=\(backoffTimeMs), "
                 + "headers=\(state.selectedHeaderSequences.map(String.init).joined(separator: ","))/\(state.unselectedHeaderCount))"
         )
+    }
+
+    /// The numeric code, with the type only when it is a plain identifier: raw server text can carry a URL
+    static func errorMessage(type: String?, code: Int) -> String {
+        guard let type, (1 ... 64).contains(type.count),
+              type.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_.-".contains($0)) }) else {
+            return "SABR error (\(code))"
+        }
+        return "SABR error \(type) (\(code))"
     }
 
     func validateCompleteStream() throws {

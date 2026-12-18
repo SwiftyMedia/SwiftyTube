@@ -56,10 +56,12 @@ struct SabrSegmentIndex: Sendable, Equatable {
             } else if size == 0 {
                 size = UInt64(bytes.count - boxStart)
             }
-            let boxEnd = boxStart + Int(clamping: size)
-            guard size >= 8, boxEnd <= bytes.count else { return nil }
+            // Checked against what is left before converting, so a hostile size cannot overflow
+            guard size >= UInt64(reader.position - boxStart), size <= UInt64(bytes.count - boxStart) else { return nil }
+            let boxEnd = boxStart + Int(size)
             if type == 0x7369_6478 { // "sidx"
-                return parseSidxBody(&reader, boxEnd: boxEnd)
+                var body = ByteReader(bytes, from: reader.position, to: boxEnd)
+                return parseSidxBody(&body, boxEnd: boxEnd)
             }
             reader.position = boxEnd
         }
@@ -71,8 +73,10 @@ struct SabrSegmentIndex: Sendable, Equatable {
               let timescale = reader.uint(4), timescale > 0,
               let earliest = reader.uint(version == 0 ? 4 : 8),
               let firstOffset = reader.uint(version == 0 ? 4 : 8),
-              reader.skip(2), let count = reader.uint(2) else { return nil }
-        var offset = Int64(boxEnd) + Int64(clamping: firstOffset)
+              reader.skip(2), let count = reader.uint(2),
+              let first = Int64(exactly: firstOffset) else { return nil }
+        var (offset, overflow) = Int64(boxEnd).addingReportingOverflow(first)
+        guard !overflow else { return nil }
         var time = earliest
         var entries: [Entry] = []
         entries.reserveCapacity(Int(count))
@@ -82,9 +86,10 @@ struct SabrSegmentIndex: Sendable, Equatable {
             // A reference to another sidx: YouTube never nests them
             guard reference & 0x8000_0000 == 0 else { return nil }
             entries.append(Entry(byteStart: offset, startMs: startMs))
-            offset += Int64(reference & 0x7FFF_FFFF)
-            let (next, overflow) = time.addingReportingOverflow(duration)
+            (offset, overflow) = offset.addingReportingOverflow(Int64(reference & 0x7FFF_FFFF))
             guard !overflow else { return nil }
+            let (next, timeOverflow) = time.addingReportingOverflow(duration)
+            guard !timeOverflow else { return nil }
             time = next
         }
         return entries.isEmpty ? nil : SabrSegmentIndex(entries: entries, endByte: offset)
@@ -137,7 +142,10 @@ struct SabrSegmentIndex: Sendable, Equatable {
                 let product = cue.time.multipliedFullWidth(by: timecodeScale)
                 guard product.high < 1_000_000 else { return nil }
                 let ms = UInt64(1_000_000).dividingFullWidth(product).quotient
-                return Entry(byteStart: segmentStart + Int64(clamping: cue.position), startMs: Int64(clamping: ms))
+                // A cue whose offset does not fit is skipped
+                guard let position = Int64(exactly: cue.position) else { return nil }
+                let (byteStart, overflow) = segmentStart.addingReportingOverflow(position)
+                return overflow ? nil : Entry(byteStart: byteStart, startMs: Int64(clamping: ms))
             }
             .sorted { $0.byteStart < $1.byteStart }
         return entries.isEmpty ? nil : SabrSegmentIndex(entries: entries, endByte: nil)

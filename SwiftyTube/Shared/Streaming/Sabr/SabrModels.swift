@@ -94,7 +94,11 @@ public struct SabrChunk: Sendable, Equatable {
     public var startMs: Int64?
     public var durationMs: Int64?
 
-    public var endRange: Int64 { startRange + Int64(data.count) }
+    /// Exclusive end of `data` in the file; nil when it does not fit in an `Int64`
+    public var endRange: Int64? {
+        let (end, overflow) = startRange.addingReportingOverflow(Int64(data.count))
+        return overflow ? nil : end
+    }
 
     public init(data: Data, startRange: Int64, isInitialization: Bool, sequenceNumber: Int?, startMs: Int64?, durationMs: Int64?) {
         self.data = data

@@ -127,7 +127,12 @@ struct YouTubeMusicItemParserTests {
     @Test("Cards are typed by their browse page type")
     func cardTypes() {
         let album = YouTubeMusicItemParser.twoRowItem(card(browseId: "MPREb_a", pageType: "MUSIC_PAGE_TYPE_ALBUM"))
-        #expect(album == .album(YouTubeMusicAlbum(browseId: "MPREb_a", title: "Card", thumbnailUrl: "large")))
+        #expect(album == .album(YouTubeMusicAlbum(
+            browseId: "MPREb_a",
+            title: "Card",
+            artists: [ArtistCredit(name: "Owner", browseId: nil)],
+            thumbnailUrl: "large"
+        )))
         let artist = YouTubeMusicItemParser.twoRowItem(card(browseId: "UCx", pageType: "MUSIC_PAGE_TYPE_ARTIST"))
         #expect(artist == .artist(YouTubeMusicArtist(browseId: "UCx", name: "Card", thumbnailUrl: "large")))
         let playlist = YouTubeMusicItemParser.twoRowItem(card(browseId: "VLPL1", pageType: "MUSIC_PAGE_TYPE_PLAYLIST"))
@@ -135,6 +140,67 @@ struct YouTubeMusicItemParserTests {
         let podcast = YouTubeMusicItemParser.twoRowItem(card(browseId: "MPSP1", pageType: "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"))
         #expect(podcast == .podcast(YouTubeMusicPodcast(browseId: "MPSP1", title: "Card", thumbnailUrl: "large")))
         #expect(YouTubeMusicItemParser.twoRowItem(card(browseId: "X", pageType: "MUSIC_PAGE_TYPE_UNKNOWN")) == nil)
+    }
+
+    @Test("Album card credits artists and year from its subtitle, skipping the release type")
+    func albumCardCredits() throws {
+        let subtitle = #"""
+        { "runs": [
+          { "text": "Single" }, { "text": " • " },
+          { "text": "Band", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCband" } } }, { "text": " & " },
+          { "text": "Guest" }, { "text": " • " }, { "text": "2023" }
+        ] }
+        """#
+        let item = try #require(YouTubeMusicItemParser.twoRowItem(card(browseId: "MPREb_s", pageType: "MUSIC_PAGE_TYPE_ALBUM", subtitle: subtitle)))
+        guard case .album(let album) = item else {
+            Issue.record("Expected an album, got \(item)")
+            return
+        }
+        #expect(album.artists == [ArtistCredit(name: "Band", browseId: "UCband"), ArtistCredit(name: "Guest", browseId: nil)])
+        #expect(album.year == 2023)
+    }
+
+    @Test("Episode list row falls back to its flex title and music thumbnail")
+    func episodeListRowFallbacks() throws {
+        let row = itemJSON(#"""
+        {
+          "videoId": "e2",
+          "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "e-small" }, { "url": "e-large" }] } } },
+          "flexColumns": [
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Flex Title" }] } } }
+          ]
+        }
+        """#)
+        let episode = try #require(YouTubeMusicItemParser.episode(row))
+        #expect(episode.title == "Flex Title")
+        #expect(episode.thumbnailUrl == "e-large")
+
+        // A top-level title and card art still win
+        var cardRow = row
+        cardRow["title"] = ["runs": [["text": "Top Title"]]]
+        cardRow["thumbnailRenderer"] = ["musicThumbnailRenderer": ["thumbnail": ["thumbnails": [["url": "card-art"]]]]]
+        let carded = try #require(YouTubeMusicItemParser.episode(cardRow))
+        #expect(carded.title == "Top Title")
+        #expect(carded.thumbnailUrl == "card-art")
+    }
+
+    @Test("A spoken length before the date in an episode row is a length, not the date")
+    func episodeSpokenLength() throws {
+        let row = itemJSON(#"""
+        {
+          "videoId": "e3",
+          "title": { "runs": [{ "text": "Episode Three" }] },
+          "flexColumns": [
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Episode Three" }] } } },
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+              { "text": "1 hr" }, { "text": " • " }, { "text": "Mar 3, 2026" }, { "text": " • " }, { "text": "2 hours ago" }
+            ] } } }
+          ]
+        }
+        """#)
+        let episode = try #require(YouTubeMusicItemParser.episode(row))
+        #expect(episode.duration == 3600)
+        #expect(episode.publishDate == "Mar 3, 2026")
     }
 
     @Test("Episode row reads views and date from its subtitle")

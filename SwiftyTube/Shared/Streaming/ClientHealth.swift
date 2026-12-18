@@ -115,10 +115,16 @@ final class FailingClients: Sendable {
 
     /// The chain in its own order, with clients cooling down moved to the end
     func ordered(_ chain: [FallbackClient]) -> [FallbackClient] {
-        let cooling = chain.filter { isCoolingDown($0.client) }
-        guard !cooling.isEmpty, cooling.count < chain.count else { return chain }
+        // One snapshot, so a cooldown starting or ending meanwhile can't drop or repeat a client
+        let now = now()
+        let coolingClients = health.withLock { health in
+            Set(chain.map(\.client).filter { client in health[client].map { now < $0.cooldownUntil } ?? false })
+        }
+        guard !coolingClients.isEmpty else { return chain }
+        let (cooling, ready) = (chain.filter { coolingClients.contains($0.client) }, chain.filter { !coolingClients.contains($0.client) })
+        guard !ready.isEmpty else { return chain }
         SwiftyTubeLog.debug("Trying \(cooling.map(\.client.clientName).joined(separator: ", ")) last after repeated failures")
-        return chain.filter { !isCoolingDown($0.client) } + cooling
+        return ready + cooling
     }
 
     func succeeded(_ client: YouTubeClient) {
@@ -144,6 +150,15 @@ final class FailingClients: Sendable {
         }
     }
 
+    /// A URL that didn't open: a refusal is the client's doing, no answer counts once, a cancelled check not at all
+    func failed(_ client: YouTubeClient, after check: StreamCheck) {
+        switch check {
+        case .opens: return
+        case .refused: failed(client, urlRejected: true)
+        case .unreachable: if !Task.isCancelled { failed(client) }
+        }
+    }
+
     func removeAll() {
         health.withLock { $0.removeAll() }
     }
@@ -166,9 +181,17 @@ struct ChainProgress {
         return rateLimited && !client.useWebPoTokens
     }
 
+    /// YouTube's answer about the video, or a resolve that was cancelled, isn't the client failing
+    static func saysNothingAboutClient(_ error: Error) -> Bool {
+        if case StreamError.unplayable = error { return true }
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return false
+    }
+
     /// Records what a failed client's answer says about the rest, and about the client itself
     mutating func note(_ error: Error, from client: YouTubeClient, failing: FailingClients? = nil) {
-        if case StreamError.unplayable = error {} else { failing?.failed(client) }
+        if !Self.saysNothingAboutClient(error) { failing?.failed(client) }
         switch UnplayableKind(error: error) {
         case .rateLimited:
             if !rateLimited {

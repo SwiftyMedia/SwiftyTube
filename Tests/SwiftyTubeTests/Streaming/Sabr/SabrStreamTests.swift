@@ -128,14 +128,107 @@ struct SabrStreamTests {
         #expect(error?.kind == .attestationRequired)
 
         let server = FakeSabrServer(file: SabrTestFile(container: "webm"), scripts: [.protection(status: 3)])
-        // Slow enough that the first request goes out without it
+        // Minted only once the first request has gone out, so that one carries no token
         let chunks = try await collect(try stream(server, latePoToken: {
-            try? await Task.sleep(for: .milliseconds(500))
+            await server.waitForRequests(1)
             return Data([4, 5, 6])
         }))
         #expect(chunks.flatMap { [UInt8]($0.data) } == server.file.bytes)
+        #expect(server.requests.count > 1)
         #expect(server.requests.first?.poToken == nil)
         #expect(server.requests.dropFirst().allSatisfy { $0.poToken == [4, 5, 6] })
+    }
+
+    @Test("Cancelling while the stream waits for a late token stops it at once, before another request")
+    func lateTokenCancellation() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"), scripts: [.protection(status: 3)])
+        let audio = try stream(server, latePoToken: {
+            try? await Task.sleep(for: .seconds(60))
+            return Data([4, 5, 6])
+        })
+        let running = Task { try await audio.run { _ in } }
+        await server.waitForRequests(1)
+        let cancelled = ContinuousClock.now
+        running.cancel()
+        await #expect(throws: CancellationError.self) { try await running.value }
+        #expect(ContinuousClock.now - cancelled < .seconds(5))
+        #expect(server.requests.count == 1)
+    }
+
+    @Test("A late token's wait ends on the caller's cancellation, the provider's answer or the timeout")
+    func lateTokenWait() async throws {
+        let slow = SabrLatePoToken(timeoutMs: 60_000) {
+            try? await Task.sleep(for: .seconds(60))
+            return Data([1])
+        }
+        defer { slow.cancel() }
+        let waiting = Task { try await slow.value() }
+        waiting.cancel()
+        let cancelled = ContinuousClock.now
+        await #expect(throws: CancellationError.self) { _ = try await waiting.value }
+        #expect(ContinuousClock.now - cancelled < .seconds(5))
+        #expect(!slow.isReady)
+
+        let answered = SabrLatePoToken(timeoutMs: 60_000) { Data([7, 8]) }
+        #expect(try await answered.value() == Data([7, 8]))
+        #expect(answered.isReady)
+
+        let timedOut = SabrLatePoToken(timeoutMs: 10) {
+            try? await Task.sleep(for: .seconds(60))
+            return Data([1])
+        }
+        #expect(try await timedOut.value() == nil)
+    }
+
+    @Test("Retry-After is clamped before it is scaled, so a huge value cannot overflow")
+    func retryAfterBounds() {
+        #expect(SabrStreamSession.retryAfterMs("1") == 1000)
+        #expect(SabrStreamSession.retryAfterMs(" 3 ") == 3000)
+        #expect(SabrStreamSession.retryAfterMs("0") == 250)
+        #expect(SabrStreamSession.retryAfterMs("9223372036854775807") == 5000)
+        #expect(SabrStreamSession.retryAfterMs("-9223372036854775808") == 250)
+        #expect(SabrStreamSession.retryAfterMs("Wed, 21 Oct 2026 07:28:00 GMT") == nil)
+        #expect(SabrStreamSession.retryAfterMs(nil) == nil)
+    }
+
+    @Test("A SABR error keeps its code, and its type only when that is a plain identifier")
+    func errorMessages() {
+        #expect(SabrStreamSession.errorMessage(type: "sabr.malformed_config", code: 3) == "SABR error sabr.malformed_config (3)")
+        #expect(SabrStreamSession.errorMessage(type: "https://rr1.googlevideo.com/videoplayback?sig=x", code: 7) == "SABR error (7)")
+        #expect(SabrStreamSession.errorMessage(type: "bad\nline", code: 1) == "SABR error (1)")
+        #expect(SabrStreamSession.errorMessage(type: String(repeating: "a", count: 65), code: 2) == "SABR error (2)")
+        #expect(SabrStreamSession.errorMessage(type: "", code: 4) == "SABR error (4)")
+        #expect(SabrStreamSession.errorMessage(type: nil, code: 5) == "SABR error (5)")
+    }
+
+    @Test("Accepted protection resets the count of pending responses with an omitted allowance")
+    func protectionAcceptedResets() throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        let session = SabrStreamSession(try stream(server))
+        func respond(_ status: Int) {
+            let state = SabrStreamSession.ResponseState(requestPlayerTimeMs: 0)
+            state.protectionStatus = status
+            session.updateProtectionState(state)
+        }
+        for _ in 0 ..< 5 { respond(2) }
+        #expect(session.omittedProtectionPendingCount == 5)
+        respond(1)
+        #expect(session.omittedProtectionPendingCount == 0)
+        #expect(!session.protectionPending)
+        respond(2)
+        #expect(session.omittedProtectionPendingCount == 1)
+    }
+
+    @Test("A byte range past Int64 is refused, not computed")
+    func byteRangeOverflow() async throws {
+        #expect(SabrChunk(data: Data([1, 2, 3]), startRange: 10, isInitialization: false, sequenceNumber: 1, startMs: 0, durationMs: 1)
+            .endRange == 13)
+        #expect(SabrChunk(data: Data([1, 2]), startRange: .max - 1, isInitialization: false, sequenceNumber: 1, startMs: 0, durationMs: 1)
+            .endRange == nil)
+
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        server.mediaStartOverride = .max - 1
+        await #expect(throws: SabrError("SABR segment has an invalid byte range")) { _ = try await collect(try stream(server)) }
     }
 
     @Test("A PoToken from the bootstrap goes in every request")

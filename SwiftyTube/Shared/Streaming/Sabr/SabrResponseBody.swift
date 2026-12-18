@@ -16,18 +16,31 @@ final class SabrResponseBody: NSObject, URLSessionDataDelegate, @unchecked Senda
         case timeout
     }
 
+    /// Bytes that may wait for the reader; the proxy can hold the reader while googlevideo keeps sending
+    static let defaultMaxQueuedBytes = 16 * 1024 * 1024
+
     private let lock = NSLock()
+    private let maxQueuedBytes: Int
     private var task: URLSessionDataTask?
     private var cancelled = false
     private var responseContinuation: CheckedContinuation<HTTPURLResponse, Error>?
     private var pieces: [Data] = []
+    private var queuedBytes = 0
     private var finished: Piece?
     private var waiter: (id: Int, continuation: CheckedContinuation<Piece, Never>)?
     private var nextWaiterId = 0
 
+    private init(maxQueuedBytes: Int) {
+        self.maxQueuedBytes = maxQueuedBytes
+    }
+
     /// Sends `request` and waits for the response head
-    static func open(_ request: URLRequest, session: URLSession) async throws -> (SabrResponseBody, HTTPURLResponse) {
-        let body = SabrResponseBody()
+    static func open(
+        _ request: URLRequest,
+        session: URLSession,
+        maxQueuedBytes: Int = defaultMaxQueuedBytes
+    ) async throws -> (SabrResponseBody, HTTPURLResponse) {
+        let body = SabrResponseBody(maxQueuedBytes: maxQueuedBytes)
         let response = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<HTTPURLResponse, Error>) in
                 let task = session.dataTask(with: request)
@@ -50,13 +63,24 @@ final class SabrResponseBody: NSObject, URLSessionDataDelegate, @unchecked Senda
         return (body, response)
     }
 
-    /// The next piece of the body, or `.timeout` once `deadline` passes
+    /// The next piece of the body, or `.timeout` once `deadline` passes, even with data queued
     func next(until deadline: ContinuousClock.Instant? = nil) async -> Piece {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Piece, Never>) in
                 lock.lock()
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(returning: .failure(CancellationError()))
+                    return
+                }
                 if !pieces.isEmpty {
+                    if let deadline, deadline <= .now {
+                        lock.unlock()
+                        continuation.resume(returning: .timeout)
+                        return
+                    }
                     let piece = pieces.removeFirst()
+                    queuedBytes -= piece.count
                     lock.unlock()
                     continuation.resume(returning: .data(piece))
                     return
@@ -66,9 +90,10 @@ final class SabrResponseBody: NSObject, URLSessionDataDelegate, @unchecked Senda
                     continuation.resume(returning: finished)
                     return
                 }
-                if Task.isCancelled {
+                // A passed deadline never waits, so data landing now stays queued for the next call
+                if let deadline, deadline <= .now {
                     lock.unlock()
-                    continuation.resume(returning: .failure(CancellationError()))
+                    continuation.resume(returning: .timeout)
                     return
                 }
                 nextWaiterId += 1
@@ -128,21 +153,36 @@ final class SabrResponseBody: NSObject, URLSessionDataDelegate, @unchecked Senda
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        var overBudget = false
         let continuation: CheckedContinuation<Piece, Never>? = lock.withLock {
+            guard finished == nil else { return nil }
             if let waiter {
                 self.waiter = nil
                 return waiter.continuation
             }
+            guard data.count <= maxQueuedBytes - queuedBytes else {
+                // Nothing over the budget stays in memory; the reader gets the failure next
+                pieces = []
+                queuedBytes = 0
+                finished = .failure(SabrError("SABR response outran its reader by over \(maxQueuedBytes) bytes", kind: .transport))
+                overBudget = true
+                return nil
+            }
             pieces.append(data)
+            queuedBytes += data.count
             return nil
         }
         continuation?.resume(returning: .data(data))
+        if overBudget { cancel() }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let (responseContinuation, waiting, ending) = lock.withLock {
             let ending: Piece
-            if let error {
+            if let finished {
+                // The over-budget failure stands
+                ending = finished
+            } else if let error {
                 ending = .failure((error as? URLError)?.code == .cancelled && cancelled ? CancellationError() : error)
             } else {
                 ending = .end

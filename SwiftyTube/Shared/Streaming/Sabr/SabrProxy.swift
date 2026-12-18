@@ -80,7 +80,6 @@ public actor SabrProxy {
         var fetchers: [Int: Fetcher] = [:]
         var readers: [Int: Reader] = [:]
         var waiters: [Int: CheckedContinuation<Void, Error>] = [:]
-        var nextFetcherId = 1
         var nextReaderId = 1
         var lastAccess = ContinuousClock.now
 
@@ -102,10 +101,14 @@ public actor SabrProxy {
     let queue = DispatchQueue(label: "SwiftyTube.SabrProxy")
     private var listener: NWListener?
     private var port: UInt16?
+    /// The listener start every concurrent `load` shares
+    private var listening: Task<UInt16, Error>?
     private var known: [Int: Known] = [:]
     var tracks: [Int: Track] = [:]
     private var nextTrackId = 1
     private var nextWaiterId = 1
+    /// Unique across tracks, so a retired track's fetcher never matches its restart's
+    var nextFetcherId = 1
 
     public init(session: URLSession = SabrAudioStream.defaultSession) {
         self.init(session: session, settings: Settings())
@@ -138,19 +141,30 @@ public actor SabrProxy {
             self.loadTimedOut(id)
         }
         defer { timeout.cancel() }
-        while track.layout == nil {
-            if let failure = track.failure {
-                stop(trackId: id)
-                throw failure
+        do {
+            while track.layout == nil {
+                if let failure = track.failure { throw failure }
+                guard tracks[id] === track else { throw CancellationError() }
+                try await waitForChange(track)
             }
-            guard tracks[id] === track else { throw CancellationError() }
-            try await waitForChange(track)
+            guard let url = URL(string: "http://127.0.0.1:\(port)/sabr/\(id)/\(bootstrap.videoId).\(bootstrap.audioFormat.container)") else {
+                throw StreamError.noStreamUrl
+            }
+            SwiftyTubeLog.debug("SABR proxy: serving \(bootstrap)")
+            return url
+        } catch {
+            // Its URL was never handed out, so nothing else would stop it
+            stop(trackId: id)
+            throw error
         }
-        guard let url = URL(string: "http://127.0.0.1:\(port)/sabr/\(id)/\(bootstrap.videoId).\(bootstrap.audioFormat.container)") else {
-            throw StreamError.noStreamUrl
-        }
-        SwiftyTubeLog.debug("SABR proxy: serving \(bootstrap)")
-        return url
+    }
+
+    /// True while a request for `url`, from `load`, would not answer 404: its track is live or can restart
+    public func isServing(_ url: URL) -> Bool {
+        guard let port, url.scheme == "http", url.host == "127.0.0.1", url.port == Int(port) else { return false }
+        let parts = url.path.split(separator: "/")
+        guard parts.count == 3, parts[0] == "sabr", let id = Int(parts[1]) else { return false }
+        return known[id] != nil
     }
 
     /// Stops every track; their URLs answer 404 from now on
@@ -243,8 +257,21 @@ public actor SabrProxy {
 
     // MARK: - Listening
 
+    /// The listening port; concurrent callers share one start, and a failed start is retried by the next caller
     private func startListening() async throws -> UInt16 {
         if let port { return port }
+        if let listening { return try await listening.value }
+        let start = Task { try await self.openListener() }
+        listening = start
+        do {
+            return try await start.value
+        } catch {
+            if listening == start { listening = nil }
+            throw error
+        }
+    }
+
+    private func openListener() async throws -> UInt16 {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: parameters)
@@ -260,6 +287,8 @@ public actor SabrProxy {
                     continuation.resume(returning: listener?.port?.rawValue ?? 0)
                 case .failed(let error):
                     listener?.stateUpdateHandler = nil
+                    // The next `load` starts a fresh one
+                    listener?.cancel()
                     continuation.resume(throwing: error)
                 default:
                     break

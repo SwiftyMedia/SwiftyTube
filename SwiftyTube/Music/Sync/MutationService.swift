@@ -213,21 +213,31 @@ public actor MutationService {
     /// Adds every song of `sourcePlaylistId` to `playlistId` in one edit; `songIds` are its songs, stored locally first
     public func addPlaylistToPlaylist(playlistId: String, sourcePlaylistId: String, songIds: [String]) async throws {
         let entity = try? await store.fetchPlaylist(id: playlistId)
-        for songId in songIds {
-            try await store.insertMapIgnoringConflicts(
-                SyncPlaylistEntry(playlistId: playlistId, songId: songId, position: 0, setVideoId: nil)
-            )
+        // Only entries this call adds are undone; songs already in the playlist keep theirs
+        var added: [String] = []
+        let undo = { [store] (songIds: [String]) in
+            for songId in songIds {
+                try? await store.deleteMapEntry(playlistId: playlistId, songId: songId)
+            }
+        }
+        do {
+            for songId in songIds where try await store.fetchMapEntry(playlistId: playlistId, songId: songId) == nil {
+                try await store.insertMapIgnoringConflicts(
+                    SyncPlaylistEntry(playlistId: playlistId, songId: songId, position: 0, setVideoId: nil)
+                )
+                added.append(songId)
+            }
+        } catch {
+            await undo(added)
+            throw error
         }
         guard entity?.browseId != nil else { return }
 
         let actions = PlaylistEditAction.dictionaries([.addPlaylist(playlistId: sourcePlaylistId)])
+        let inserted = added
         try await OptimisticMutation.attemptingRemote(
             { _ = try await self.client.editPlaylist(playlistId: Self.remotePlaylistId(playlistId), actions: actions) },
-            rollback: {
-                for songId in songIds {
-                    try? await self.store.deleteMapEntry(playlistId: playlistId, songId: songId)
-                }
-            }
+            rollback: { await undo(inserted) }
         )
     }
 

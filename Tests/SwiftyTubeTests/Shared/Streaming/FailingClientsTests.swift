@@ -75,4 +75,37 @@ struct FailingClientsTests {
         progress.note(URLError(.timedOut), from: .visionOS, failing: failing)
         #expect(failing.isCoolingDown(.visionOS))
     }
+
+    @Test("A cancelled resolve doesn't count against the client")
+    func cancellationIsNotAFailure() {
+        let failing = FailingClients()
+        var progress = ChainProgress(retired: RetiredClients())
+        for _ in 0 ..< 3 {
+            progress.note(CancellationError(), from: .visionOS, failing: failing)
+            progress.note(URLError(.cancelled), from: .visionOS, failing: failing)
+        }
+        #expect(!failing.isCoolingDown(.visionOS))
+    }
+
+    @Test("Only a URL googlevideo refused starts the long cooldown; no answer counts as one failure")
+    func urlChecks() {
+        let failing = FailingClients()
+        failing.failed(.visionOS, after: .opens)
+        failing.failed(.visionOS, after: .unreachable)
+        #expect(!failing.isCoolingDown(.visionOS))
+        failing.failed(.visionOS, after: .unreachable)
+        #expect(failing.isCoolingDown(.visionOS))
+
+        failing.failed(.webRemix, after: .refused(status: 403))
+        #expect(failing.isCoolingDown(.webRemix))
+    }
+
+    @Test("Reordering keeps every client exactly once")
+    func orderingKeepsEveryClient() {
+        let failing = FailingClients()
+        failing.failed(.androidVr1_65_10, urlRejected: true)
+        let ordered = failing.ordered(chain)
+        #expect(names(ordered) == ["VISIONOS", "WEB_REMIX", "ANDROID_VR"])
+        #expect(Set(names(ordered)) == Set(names(chain)) && ordered.count == chain.count)
+    }
 }

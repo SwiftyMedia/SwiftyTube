@@ -155,6 +155,7 @@ enum SabrFixture {
     static func playerResponse(
         host: String = "rr1---sn-test.googlevideo.com",
         file: SabrTestFile? = nil,
+        contentLength: String? = nil,
         includeSabrURL: Bool = true,
         includeConfig: Bool = true
     ) -> [String: Any] {
@@ -178,7 +179,8 @@ enum SabrFixture {
                 [
                     "itag": itag, "mimeType": mime, "bitrate": 140_000, "audioQuality": "AUDIO_QUALITY_MEDIUM",
                     "audioChannels": 2, "lastModified": String(lastModified), "xtags": audioXtags,
-                    "contentLength": String(file?.totalLength ?? 640_000), "approxDurationMs": String(file?.durationMs ?? 40000),
+                    "contentLength": contentLength ?? String(file?.totalLength ?? 640_000),
+                    "approxDurationMs": String(file?.durationMs ?? 40000),
                     "loudnessDb": -3.5
                 ]
             ] as [[String: Any]]
@@ -201,8 +203,8 @@ enum SabrFixture {
         return response
     }
 
-    static func bootstrap(file: SabrTestFile, host: String, poToken: String? = nil) throws -> SabrBootstrap {
-        let response = playerResponse(host: host, file: file)
+    static func bootstrap(file: SabrTestFile, host: String, poToken: String? = nil, contentLength: String? = nil) throws -> SabrBootstrap {
+        let response = playerResponse(host: host, file: file, contentLength: contentLength)
         guard let bootstrap = SabrBootstrap.from(playerResponse: response, client: .webRemix, poToken: poToken) else {
             throw SabrError("Fixture did not bootstrap")
         }
@@ -303,9 +305,12 @@ final class FakeSabrServer: @unchecked Sendable {
     let host: String
     let itag: Int
     var segmentsPerResponse = 3
+    /// Byte offset every media segment claims, in place of its real one
+    var mediaStartOverride: Int64?
     private let lock = NSLock()
     private var scripts: [Script]
     private var seen: [SabrSeenRequest] = []
+    private var requestWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
     private var cookieCounter = 0
 
     init(file: SabrTestFile, host: String = "rr\(UInt32.random(in: 1 ... 999_999))---sn-test.googlevideo.com", scripts: [Script] = []) {
@@ -331,14 +336,30 @@ final class FakeSabrServer: @unchecked Sendable {
 
     var requests: [SabrSeenRequest] { lock.withLock { seen } }
 
+    /// Returns once `count` requests have arrived
+    func waitForRequests(_ count: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let arrived = lock.withLock {
+                if seen.count >= count { return true }
+                requestWaiters.append((count, continuation))
+                return false
+            }
+            if arrived { continuation.resume() }
+        }
+    }
+
     private func reply(_ request: URLRequest, _ body: Data) -> SabrStub.Reply {
         guard let url = request.url, let seenRequest = try? Self.parse(body, url: url, headers: request.allHTTPHeaderFields ?? [:], itag: itag) else {
             return SabrStub.Reply(status: 400)
         }
-        let script = lock.withLock { () -> Script in
+        let (script, arrived) = lock.withLock { () -> (Script, [CheckedContinuation<Void, Never>]) in
             seen.append(seenRequest)
-            return scripts.isEmpty ? .normal : scripts.removeFirst()
+            let count = seen.count
+            let arrived = requestWaiters.filter { $0.count <= count }.map(\.continuation)
+            requestWaiters.removeAll { $0.count <= count }
+            return (scripts.isEmpty ? .normal : scripts.removeFirst(), arrived)
         }
+        for waiter in arrived { waiter.resume() }
         var parts: [UInt8] = []
         switch script {
         case .redirect(let target):
@@ -403,7 +424,7 @@ final class FakeSabrServer: @unchecked Sendable {
         if first <= last {
             for segment in file.segments[(first - 1) ... (last - 1)] {
                 let piece = Piece(
-                    sequence: segment.sequence, start: segment.start, data: segment.data,
+                    sequence: segment.sequence, start: mediaStartOverride ?? segment.start, data: segment.data,
                     startMs: segment.startMs, durationMs: segment.durationMs
                 )
                 parts += segmentParts(headerId: headerId, piece)
@@ -540,5 +561,48 @@ final class SleepRecorder: @unchecked Sendable {
 
     var sleep: @Sendable (Int64) async throws -> Void {
         { [self] ms in lock.withLock { values.append(ms) } }
+    }
+}
+
+/// Opens once; waiters before and after get through
+final class TestGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [Int: CheckedContinuation<Bool, Never>] = [:]
+    private var nextId = 0
+
+    func open() {
+        let waiting = lock.withLock {
+            isOpen = true
+            defer { waiters = [:] }
+            return Array(waiters.values)
+        }
+        for waiter in waiting { waiter.resume(returning: true) }
+    }
+
+    /// True once open; false if it stayed shut for `timeout`
+    func wait(timeout: Duration = .seconds(10)) async -> Bool {
+        let id = lock.withLock {
+            nextId += 1
+            return nextId
+        }
+        return await withCheckedContinuation { continuation in
+            let opened = lock.withLock {
+                if !isOpen { waiters[id] = continuation }
+                return isOpen
+            }
+            if opened {
+                continuation.resume(returning: true)
+                return
+            }
+            Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                self?.expire(id)
+            }
+        }
+    }
+
+    private func expire(_ id: Int) {
+        lock.withLock { waiters.removeValue(forKey: id) }?.resume(returning: false)
     }
 }

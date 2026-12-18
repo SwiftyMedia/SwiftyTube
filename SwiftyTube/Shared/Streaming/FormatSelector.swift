@@ -188,9 +188,16 @@ public enum FormatSelector: Sendable {
         return selected
     }
 
-    private static func formatScore(_ format: Format) -> Int {
+    /// Larger than any video YouTube serves
+    private static let maxVideoDimension = 100_000
+
+    /// Channel counts outside 0 through this are not real and score as unknown
+    private static let maxAudioChannels = 64
+
+    static func formatScore(_ format: Format) -> Int {
         let qualityScore = qualityRank(format.audioQuality) * 10_000
-        let channelsScore = (format.audioChannels ?? 2) * 1_000
+        let channels = format.audioChannels.flatMap { (0 ... maxAudioChannels).contains($0) ? $0 : nil } ?? 2
+        let channelsScore = channels * 1_000
         let codecScore = scoreCodec(format.codec) * 100
         let bitrateScore = (format.bitrate ?? 0) / 1000
         return qualityScore + channelsScore + codecScore + bitrateScore
@@ -333,8 +340,9 @@ public enum FormatSelector: Sendable {
     }
 
     private static func videoFormatScore(_ format: Format) -> Int {
-        let widthScore = (format.width ?? 0) * 10
-        let heightScore = (format.height ?? 0) * 10
+        // Sizes past any real video are clamped, so hostile values can't overflow the score
+        let widthScore = min(max(format.width ?? 0, 0), maxVideoDimension) * 10
+        let heightScore = min(max(format.height ?? 0, 0), maxVideoDimension) * 10
         let bitrateScore = (format.bitrate ?? 0) / 1000
         return widthScore + heightScore + bitrateScore
     }

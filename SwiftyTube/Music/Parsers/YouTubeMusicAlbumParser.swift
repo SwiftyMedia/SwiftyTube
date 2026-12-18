@@ -98,8 +98,9 @@ public enum YouTubeMusicAlbumParser: Sendable {
 
     /// Track rows carry no artwork of their own, so they get the album's
     private static func shelfSongs(_ section: [String: Any], fallbackThumbnail: String?) -> [YouTubeMusicSong] {
+        // Music shelves may nest rows in `content.musicShelfContentsRenderer`
         let rows = InnerTubeDecode.array(at: ["musicPlaylistShelfRenderer", "contents"], in: section)
-            ?? InnerTubeDecode.array(at: ["musicShelfRenderer", "contents"], in: section)
+            ?? (section["musicShelfRenderer"] as? [String: Any]).map(YouTubeMusicShelfParser.shelfItemDicts)
             ?? []
         return rows.compactMap { row in
             guard let renderer = row["musicResponsiveListItemRenderer"] as? [String: Any],
@@ -109,8 +110,23 @@ public enum YouTubeMusicAlbumParser: Sendable {
         }
     }
 
-    /// First number in a header segment ("12 songs" -> 12)
+    /// Separators YouTube localises digit groups with ("1,234", "1.234", "1 234", "1’234")
+    private static let groupSeparators: Set<Character> = [",", ".", " ", "\u{00A0}", "\u{202F}", "'", "\u{2019}"]
+
+    /// First whole number in a header segment, digit groups joined ("12 songs" -> 12, "1,234 songs" -> 1234); nil on overflow
     static func firstNumber(in text: String) -> Int? {
-        text.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap(Int.init).first
+        let chars = Array(text)
+        func isDigit(_ index: Int) -> Bool { chars.indices.contains(index) && chars[index].isASCII && chars[index].isWholeNumber }
+        guard var index = chars.indices.first(where: isDigit) else { return nil }
+        var digits = ""
+        while chars.indices.contains(index) {
+            if isDigit(index) {
+                digits.append(chars[index])
+            } else if !(groupSeparators.contains(chars[index]) && isDigit(index + 1)) {
+                break
+            }
+            index += 1
+        }
+        return Int(digits)
     }
 }

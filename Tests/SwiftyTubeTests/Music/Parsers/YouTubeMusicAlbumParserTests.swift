@@ -99,6 +99,44 @@ struct YouTubeMusicAlbumParserTests {
         #expect(page.songs.first?.thumbnailUrl == "old-cover")
     }
 
+    @Test("Music shelf rows nested in its contents renderer are read")
+    func nestedMusicShelf() {
+        let json = albumJSON(#"""
+        {
+          "contents": { "twoColumnBrowseResultsRenderer": {
+            "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+              { "musicResponsiveHeaderRenderer": {
+                "title": { "runs": [{ "text": "Nested" }] },
+                "secondSubtitle": { "runs": [{ "text": "1,234 songs" }] }
+              } }
+            ] } } } }],
+            "secondaryContents": { "sectionListRenderer": { "contents": [
+              { "musicShelfRenderer": { "content": { "musicShelfContentsRenderer": { "contents": [
+                \#(trackRow("n1", title: "One", length: "3:00")),
+                \#(trackRow("n2", title: "Two", length: "4:00"))
+              ] } } } }
+            ] } }
+          } }
+        }
+        """#)
+        let page = YouTubeMusicAlbumParser.page(in: json)
+        #expect(page.songs.map(\.videoId) == ["n1", "n2"])
+        #expect(page.songCount == 1234)
+    }
+
+    @Test("Header numbers keep their digit groups and reject overflow")
+    func firstNumber() {
+        #expect(YouTubeMusicAlbumParser.firstNumber(in: "12 songs") == 12)
+        #expect(YouTubeMusicAlbumParser.firstNumber(in: "1,234 songs") == 1234)
+        #expect(YouTubeMusicAlbumParser.firstNumber(in: "1.234 Titel") == 1234)
+        #expect(YouTubeMusicAlbumParser.firstNumber(in: "1\u{202F}234 titres") == 1234)
+        #expect(YouTubeMusicAlbumParser.firstNumber(in: "1 234 titres") == 1234)
+        #expect(YouTubeMusicAlbumParser.firstNumber(in: "6+ hours") == 6)
+        #expect(YouTubeMusicAlbumParser.firstNumber(in: "12, 3 songs") == 12)
+        #expect(YouTubeMusicAlbumParser.firstNumber(in: "songs") == nil)
+        #expect(YouTubeMusicAlbumParser.firstNumber(in: "99999999999999999999 songs") == nil)
+    }
+
     @Test("Page without a header has no title and no tracks")
     func emptyPage() {
         let page = YouTubeMusicAlbumParser.page(in: [:])

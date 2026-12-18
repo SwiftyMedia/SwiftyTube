@@ -369,9 +369,19 @@ public enum StreamResolver: Sendable {
         range: String = "bytes=0-1023",
         onStreamRejection: (@Sendable () async -> Void)? = nil
     ) async -> Bool {
+        await checkStream(url: url, session: session, range: range, onStreamRejection: onStreamRejection) == .opens
+    }
+
+    /// The same check, telling a URL googlevideo refused from one it never answered for
+    public static func checkStream(
+        url: String,
+        session: URLSession = .shared,
+        range: String = "bytes=0-1023",
+        onStreamRejection: (@Sendable () async -> Void)? = nil
+    ) async -> StreamCheck {
         guard let url = URL(string: url) else {
             SwiftyTubeLog.error("Invalid URL for validation")
-            return false
+            return .refused(status: 0)
         }
 
         var request = URLRequest(url: url)
@@ -388,10 +398,10 @@ public enum StreamResolver: Sendable {
             if httpResponse.statusCode == 403 {
                 await onStreamRejection?()
             }
-            return valid
+            return valid ? .opens : .refused(status: httpResponse.statusCode)
         } catch {
             SwiftyTubeLog.error("Range validation failed: \(error.localizedDescription)")
-            return false
+            return .unreachable
         }
     }
 
@@ -407,4 +417,13 @@ public enum StreamResolver: Sendable {
             clen > minimumLength else { return nil }
         return "bytes=\(clen - 1024)-\(clen - 1)"
     }
+}
+
+/// What a stream URL's Range check found
+public enum StreamCheck: Sendable, Equatable {
+    case opens
+    /// googlevideo answered and refused it (status 0: not a valid URL)
+    case refused(status: Int)
+    /// No answer: offline, timed out or cancelled
+    case unreachable
 }

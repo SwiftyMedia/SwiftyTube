@@ -36,6 +36,8 @@ enum RequestBuilder: Sendable {
         if let bearerToken {
             // The TV sign-in stands in for the cookies, which would name a different session
             request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+            // Nor may the session's cookie jar add them, or take this reply's cookies
+            request.httpShouldHandleCookies = false
         } else if client.loginSupported {
             // YouTube's web client expects the active Google account index on
             // authenticated InnerTube requests. Must match the account the

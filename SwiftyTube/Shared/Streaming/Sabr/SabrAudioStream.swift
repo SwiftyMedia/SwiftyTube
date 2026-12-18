@@ -88,43 +88,87 @@ public struct SabrAudioStream: Sendable {
 
 /// A GVS PoToken minted while the stream runs; waited for at most 30 s
 final class SabrLatePoToken: Sendable {
-    private let state: OSAllocatedUnfairLock<Data??>
-    private let task: Task<Data?, Never>
+    private struct State {
+        /// nil until minting ends; then the token, or nil if none came
+        var value: Data??
+        var waiters: [Int: CheckedContinuation<Data?, Error>] = [:]
+        var nextWaiterId = 0
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+    private let task: Task<Void, Never>
 
     init(timeoutMs: Int64 = 30_000, provider: @escaping @Sendable () async -> Data?) {
-        let state = OSAllocatedUnfairLock<Data??>(initialState: nil)
+        let state = OSAllocatedUnfairLock(initialState: State())
         self.state = state
         task = Task {
             let value = await Self.race(timeoutMs, provider)
             let token = value.flatMap { $0.isEmpty || $0.count > SabrBootstrap.maxPoTokenBytes ? nil : $0 }
-            state.withLock { $0 = .some(token) }
-            return token
+            let waiters = state.withLock { state in
+                state.value = .some(token)
+                defer { state.waiters = [:] }
+                return Array(state.waiters.values)
+            }
+            for waiter in waiters { waiter.resume(returning: token) }
         }
     }
 
-    var isReady: Bool { state.withLock { $0 != nil } }
+    var isReady: Bool { state.withLock { $0.value != nil } }
 
-    func value() async -> Data? { await task.value }
+    /// The token, or nil at the timeout; throws `CancellationError` as soon as the caller is cancelled
+    func value() async throws -> Data? {
+        let id = state.withLock { state in
+            state.nextWaiterId += 1
+            return state.nextWaiterId
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
+                let ready: Result<Data?, Error>? = state.withLock { state in
+                    if case .some(let token) = state.value { return .success(token) }
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    state.waiters[id] = continuation
+                    return nil
+                }
+                if let ready { continuation.resume(with: ready) }
+            }
+        } onCancel: {
+            state.withLock { $0.waiters.removeValue(forKey: id) }?.resume(throwing: CancellationError())
+        }
+    }
 
     func cancel() { task.cancel() }
 
-    /// The provider's answer or nil at the timeout, without waiting for a provider that ignores cancellation
+    /// The provider's answer or nil at the timeout or on cancellation, without waiting for a provider that ignores it
     private static func race(_ timeoutMs: Int64, _ provider: @escaping @Sendable () async -> Data?) async -> Data? {
-        let once = OSAllocatedUnfairLock<CheckedContinuation<Data?, Never>?>(initialState: nil)
-        return await withCheckedContinuation { continuation in
-            once.withLock { $0 = continuation }
-            let finish: @Sendable (Data?) -> Void = { value in
-                once.withLock { pending in
-                    pending?.resume(returning: value)
-                    pending = nil
+        // The waiting continuation, or the answer that came before it
+        let slot = OSAllocatedUnfairLock<(waiting: CheckedContinuation<Data?, Never>?, answer: Data??)>(initialState: (nil, nil))
+        let finish: @Sendable (Data?) -> Void = { value in
+            slot.withLock { slot -> CheckedContinuation<Data?, Never>? in
+                guard slot.answer == nil else { return nil }
+                slot.answer = .some(value)
+                defer { slot.waiting = nil }
+                return slot.waiting
+            }?.resume(returning: value)
+        }
+        let work = Task { finish(await provider()) }
+        let timer = Task {
+            try? await Task.sleep(for: .milliseconds(timeoutMs))
+            finish(nil)
+        }
+        defer {
+            work.cancel()
+            timer.cancel()
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let answer: Data?? = slot.withLock { slot in
+                    if slot.answer == nil { slot.waiting = continuation }
+                    return slot.answer
                 }
+                if case .some(let value) = answer { continuation.resume(returning: value) }
             }
-            let work = Task { finish(await provider()) }
-            Task {
-                try? await Task.sleep(for: .milliseconds(timeoutMs))
-                finish(nil)
-                work.cancel()
-            }
+        } onCancel: {
+            finish(nil)
         }
     }
 }
@@ -283,7 +327,8 @@ final class SabrStreamSession {
             try Task.checkCancellation()
             if poToken == nil, let latePoToken,
                latePoToken.isReady || (requestNumber > 0 && playerTimeMs - initialPlayerTimeMs >= Limits.lateTokenMediaLimitMs) {
-                poToken = await latePoToken.value()
+                poToken = try await latePoToken.value()
+                try Task.checkCancellation()
             }
             guard requestNumber < Limits.maxRequestCount else {
                 throw SabrError("SABR exceeded \(Limits.maxRequestCount) requests")
@@ -388,7 +433,7 @@ final class SabrStreamSession {
 
         if poToken == nil, let latePoToken {
             let shouldRetry = isProtectionStopping(state) || (state.newSegmentCount == 0 && !ended && !state.responseRedirected)
-            if latePoToken.isReady || shouldRetry, let supplied = await latePoToken.value() {
+            if latePoToken.isReady || shouldRetry, let supplied = try await latePoToken.value() {
                 poToken = supplied
                 protectionRetryCount = 0
                 protectionRetryLimit = nil
@@ -420,11 +465,15 @@ final class SabrStreamSession {
         consecutiveTransientFailures += 1
         transientRetryCount += 1
         SwiftyTubeLog.notice("SABR: HTTP \(status) is transient; retry \(consecutiveTransientFailures)/\(Limits.maxTransientRetries)")
-        let retryAfter = response.value(forHTTPHeaderField: "Retry-After")
-            .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
-            .map { min(max($0 * 1000, Limits.retryBaseDelayMs), Limits.retryMaxDelayMs) }
-        try await sleep(retryAfter ?? retryDelayMs)
+        try await sleep(Self.retryAfterMs(response.value(forHTTPHeaderField: "Retry-After")) ?? retryDelayMs)
         return true
+    }
+
+    /// A `Retry-After` in seconds as a delay within the retry bounds; seconds are clamped before scaling
+    static func retryAfterMs(_ header: String?) -> Int64? {
+        guard let seconds = header.flatMap({ Int64($0.trimmingCharacters(in: .whitespaces)) }) else { return nil }
+        let bounded = min(max(seconds, 0), Limits.retryMaxDelayMs / 1000)
+        return min(max(bounded * 1000, Limits.retryBaseDelayMs), Limits.retryMaxDelayMs)
     }
 
     private var retryDelayMs: Int64 {

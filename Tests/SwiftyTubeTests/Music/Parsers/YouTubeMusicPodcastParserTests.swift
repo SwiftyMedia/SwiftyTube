@@ -95,6 +95,47 @@ struct YouTubeMusicPodcastParserTests {
         #expect(page.episodes.first?.publishDate == "Mar 3, 2026")
     }
 
+    @Test("A spoken length is never a publish date, even when the progress bar has the length")
+    func spokenLengthBeforeDate() {
+        let json = podcastJSON(#"""
+        { "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+          "contents": [{ "musicShelfRenderer": { "contents": [
+            { "musicMultiRowListItemRenderer": {
+              "onTap": { "watchEndpoint": { "videoId": "ep3" } },
+              "title": { "runs": [{ "text": "Third" }] },
+              "playbackProgress": { "musicPlaybackProgressRenderer": { "durationText": { "runs": [{ "text": "52:10" }] } } },
+              "subtitle": { "runs": [{ "text": "1 hr" }, { "text": " • " }, { "text": "Mar 3, 2026" }] }
+            } }
+          ] } }]
+        } } } }] } } }
+        """#)
+        let episode = YouTubeMusicPodcastParser.page(in: json).episodes.first
+        #expect(episode?.duration == 3130)
+        #expect(episode?.publishDate == "Mar 3, 2026")
+    }
+
+    @Test("Music shelf rows nested in its contents renderer are read")
+    func nestedMusicShelf() {
+        let json = podcastJSON(#"""
+        { "contents": { "twoColumnBrowseResultsRenderer": {
+          "secondaryContents": { "sectionListRenderer": { "contents": [
+            { "musicShelfRenderer": { "content": { "musicShelfContentsRenderer": { "contents": [
+              \#(multiRowEpisode),
+              { "musicResponsiveListItemRenderer": {
+                "videoId": "ep4",
+                "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "row-art" }] } } },
+                "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Row Episode" }] } } }]
+              } }
+            ] } } } }
+          ] } }
+        } } }
+        """#)
+        let episodes = YouTubeMusicPodcastParser.episodes(in: json)
+        #expect(episodes.map(\.videoId) == ["ep1", "ep4"])
+        #expect(episodes.last?.title == "Row Episode")
+        #expect(episodes.last?.thumbnailUrl == "row-art")
+    }
+
     @Test("Toggled subscribe button and subtitle author with blurb")
     func subtitleHeader() {
         let json = podcastJSON(#"""

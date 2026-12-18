@@ -19,11 +19,17 @@ struct SabrProxyTests {
         return URLSession(configuration: config)
     }()
 
-    private func proxy(readahead: Int64 = 16 * 1024 * 1024, window: Int64 = 1024 * 1024) -> SabrProxy {
+    private func proxy(
+        readahead: Int64 = 16 * 1024 * 1024,
+        window: Int64 = 1024 * 1024,
+        maxLiveTracks: Int = 4,
+        sleep: @escaping @Sendable (Int64) async throws -> Void = { _ in }
+    ) -> SabrProxy {
         var settings = SabrProxy.Settings()
         settings.readaheadBytes = readahead
         settings.fetchWindowBytes = window
-        settings.sleep = { _ in }
+        settings.maxLiveTracks = maxLiveTracks
+        settings.sleep = sleep
         return SabrProxy(session: SabrStub.makeSession(), settings: settings)
     }
 
@@ -133,6 +139,117 @@ struct SabrProxyTests {
         }
     }
 
+    @Test("A zero content length counts as unknown, so the file length comes from the sidx")
+    func zeroContentLength() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "mp4"))
+        let bootstrap = try SabrFixture.bootstrap(file: server.file, host: server.host, contentLength: "0")
+        #expect(bootstrap.audioFormat.contentLength == nil)
+        let proxy = proxy()
+        let url = try await proxy.load(bootstrap)
+        defer { Task { await proxy.stop() } }
+
+        let (data, response) = try await get(url)
+        #expect(response.value(forHTTPHeaderField: "Content-Length") == String(server.file.totalLength))
+        #expect([UInt8](data) == server.file.bytes)
+    }
+
+    @Test("A cancelled load stops its track and the session behind it")
+    func cancelledLoad() async throws {
+        let server = FakeSabrServer(file: SabrTestFile(container: "webm"), scripts: [.status(503)])
+        let sessionSleeping = TestGate()
+        let sessionStopped = TestGate()
+        // The retry after the 503 sleeps until the session is cancelled
+        let proxy = proxy(sleep: { _ in
+            sessionSleeping.open()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                sessionStopped.open()
+                throw error
+            }
+        })
+        let bootstrap = try SabrFixture.bootstrap(file: server.file, host: server.host)
+        let loading = Task { try await proxy.load(bootstrap) }
+        #expect(await sessionSleeping.wait())
+        loading.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await loading.value }
+        #expect(await sessionStopped.wait(timeout: .seconds(5)))
+        #expect(await proxy.liveTrackIds.isEmpty)
+        #expect(server.requests.count == 1)
+    }
+
+    @Test("Loads that start together share one listener")
+    func concurrentLoads() async throws {
+        let first = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        let second = FakeSabrServer(file: SabrTestFile(container: "mp4"))
+        let proxy = proxy()
+        defer { Task { await proxy.stop() } }
+        async let firstURL = proxy.load(try SabrFixture.bootstrap(file: first.file, host: first.host))
+        async let secondURL = proxy.load(try SabrFixture.bootstrap(file: second.file, host: second.host))
+        let urls = try await [firstURL, secondURL]
+        #expect(urls[0].port != nil)
+        #expect(urls[0].port == urls[1].port)
+        for (url, server) in zip(urls, [first, second]) {
+            let (data, _) = try await get(url)
+            #expect([UInt8](data) == server.file.bytes)
+        }
+    }
+
+    @Test("isServing holds while a URL's track is known, retired or not, and ends when it is stopped")
+    func isServing() async throws {
+        let first = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        let second = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        let proxy = proxy(maxLiveTracks: 1)
+        defer { Task { await proxy.stop() } }
+        let firstURL = try await proxy.load(try SabrFixture.bootstrap(file: first.file, host: first.host))
+        #expect(await proxy.isServing(firstURL))
+
+        // Only one live track: the second load retires the first, which restarts on its next request
+        let secondURL = try await proxy.load(try SabrFixture.bootstrap(file: second.file, host: second.host))
+        #expect(await proxy.liveTrackIds == [try #require(Int(secondURL.pathComponents[2]))])
+        #expect(await proxy.isServing(firstURL))
+        #expect(await proxy.isServing(secondURL))
+
+        var otherPort = try #require(URLComponents(url: firstURL, resolvingAgainstBaseURL: false))
+        otherPort.port = (firstURL.port ?? 0) == 1 ? 2 : 1
+        #expect(await !proxy.isServing(try #require(otherPort.url)))
+        #expect(await !proxy.isServing(firstURL.deletingLastPathComponent().appendingPathComponent("x").appendingPathComponent("y")))
+        #expect(await !proxy.isServing(try #require(URL(string: "https://127.0.0.1/sabr/1/x.webm"))))
+
+        await proxy.stop(firstURL)
+        #expect(await !proxy.isServing(firstURL))
+        #expect(await proxy.isServing(secondURL))
+        let (_, gone) = try await get(firstURL)
+        #expect(gone.statusCode == 404)
+
+        await proxy.stop()
+        #expect(await !proxy.isServing(secondURL))
+    }
+
+    @Test("A restarted track's fetchers never reuse the IDs of the sessions it had before")
+    func fetcherIdsAreUnique() async throws {
+        let first = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        let second = FakeSabrServer(file: SabrTestFile(container: "webm"))
+        // A tiny readahead holds each session open after the init segment
+        let proxy = proxy(readahead: 1, window: 1, maxLiveTracks: 1)
+        defer { Task { await proxy.stop() } }
+        let firstURL = try await proxy.load(try SabrFixture.bootstrap(file: first.file, host: first.host))
+        let firstId = try #require(Int(firstURL.pathComponents[2]))
+        let before = await proxy.fetcherIds(of: firstId)
+        #expect(!before.isEmpty)
+
+        let secondURL = try await proxy.load(try SabrFixture.bootstrap(file: second.file, host: second.host))
+        let secondIds = await proxy.fetcherIds(of: try #require(Int(secondURL.pathComponents[2])))
+        #expect(before.isDisjoint(with: secondIds))
+
+        // The HEAD restarts the first track
+        let (_, head) = try await get(firstURL, method: "HEAD")
+        #expect(head.statusCode == 200)
+        let after = await proxy.fetcherIds(of: firstId)
+        #expect(!after.isEmpty)
+        #expect(after.isDisjoint(with: before.union(secondIds)))
+    }
+
     @Test("Range headers parse as the player sends them")
     func rangeParsing() {
         #expect(SabrProxy.parseRange(nil, total: 100) == .full)
@@ -146,5 +263,13 @@ struct SabrProxyTests {
         #expect(SabrProxy.parseRange("bytes=5-1", total: 100) == .full)
         #expect(SabrProxy.parseRange("bytes=0-1,5-6", total: 100) == .full)
         #expect(SabrProxy.parseRange("items=0-1", total: 100) == .full)
+    }
+}
+
+extension SabrProxy {
+    var liveTrackIds: [Int] { tracks.keys.sorted() }
+
+    func fetcherIds(of trackId: Int) -> Set<Int> {
+        Set(tracks[trackId]?.fetchers.keys.map { $0 } ?? [])
     }
 }

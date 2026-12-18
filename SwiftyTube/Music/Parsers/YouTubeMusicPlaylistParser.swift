@@ -19,9 +19,20 @@ public enum YouTubeMusicPlaylistParser: Sendable {
         page.songs = songs(inRows: rows)
         if page.songCount == 0 { page.songCount = page.songs.count }
         // Summed track lengths beat the rounded header length
-        let songDuration = page.songs.reduce(0) { $0 + $1.duration }
-        if songDuration > 0 { page.duration = songDuration }
+        if let songDuration = totalDuration(of: page.songs), songDuration > 0 { page.duration = songDuration }
         return page
+    }
+
+    /// Sum of track lengths; nil when a length is negative or the sum overflows
+    private static func totalDuration(of songs: [YouTubeMusicSong]) -> Int? {
+        var total = 0
+        for song in songs {
+            guard song.duration >= 0 else { return nil }
+            let (sum, overflow) = total.addingReportingOverflow(song.duration)
+            if overflow { return nil }
+            total = sum
+        }
+        return total
     }
 
     /// Songs of playlist track rows, rows without a video id dropped
@@ -121,10 +132,17 @@ public enum YouTubeMusicPlaylistParser: Sendable {
             } else if trimmed.contains(":") {
                 page.duration = DurationFormat.parseClock(trimmed) ?? 0
             } else if ["min", "mins", "minute", "minutes"].contains(where: { lower.hasSuffix($0) }) {
-                if let minutes = YouTubeMusicAlbumParser.firstNumber(in: trimmed) { page.duration = minutes * 60 }
+                if let length = seconds(YouTubeMusicAlbumParser.firstNumber(in: trimmed), per: 60) { page.duration = length }
             } else if ["hour", "hours", "hr", "hrs"].contains(where: { lower.hasSuffix($0) }) {
-                if let hours = YouTubeMusicAlbumParser.firstNumber(in: trimmed) { page.duration = hours * 3600 }
+                if let length = seconds(YouTubeMusicAlbumParser.firstNumber(in: trimmed), per: 3600) { page.duration = length }
             }
         }
+    }
+
+    /// `count` units in seconds; nil when the product overflows
+    private static func seconds(_ count: Int?, per unit: Int) -> Int? {
+        guard let count else { return nil }
+        let (product, overflow) = count.multipliedReportingOverflow(by: unit)
+        return overflow ? nil : product
     }
 }

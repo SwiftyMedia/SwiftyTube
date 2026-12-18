@@ -155,7 +155,8 @@ extension YouTubeMusicPodcastParser {
     }
 
     private static func shelfEpisodes(_ shelf: [String: Any]) -> [YouTubeMusicEpisode] {
-        let rows = InnerTubeDecode.array(at: ["musicShelfRenderer", "contents"], in: shelf)
+        // Music shelves may nest rows in `content.musicShelfContentsRenderer`
+        let rows = (shelf["musicShelfRenderer"] as? [String: Any]).map(YouTubeMusicShelfParser.shelfItemDicts)
             ?? InnerTubeDecode.array(at: ["musicPlaylistShelfRenderer", "contents"], in: shelf)
             ?? []
         return rows.compactMap { row in
@@ -195,8 +196,9 @@ extension YouTubeMusicPodcastParser {
                 if meta.publishDate == nil { meta.publishDate = trimmed }
             } else if trimmed.contains(":") {
                 if fallbackDuration, meta.duration == 0 { meta.duration = DurationFormat.parseClock(trimmed) ?? 0 }
-            } else if fallbackDuration, meta.duration == 0, let spoken = DurationFormat.parseSpoken(trimmed) {
-                meta.duration = spoken
+            } else if let spoken = DurationFormat.parseSpoken(trimmed) {
+                // A length, never a date; used only when the progress bar has none
+                if fallbackDuration, meta.duration == 0 { meta.duration = spoken }
             } else if lower.contains("view") || lower.contains("listening") || lower.contains("download") {
                 meta.viewsText = trimmed
             } else if meta.publishDate == nil {

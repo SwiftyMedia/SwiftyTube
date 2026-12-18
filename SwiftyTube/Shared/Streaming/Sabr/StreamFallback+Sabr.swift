@@ -10,8 +10,9 @@ import Foundation
 public extension StreamFallback {
     /// Plays `videoId` through SABR: asks `client` (a web client; WEB_REMIX for Music) for `/player`,
     /// rewrites the streaming URL's `n` with the cipher providers, and serves the audio from `proxy`.
-    /// Returns nil when the response has no SABR stream. The GVS PoToken is `options.streamingDataPoToken`
-    /// if already minted, else the pending prefetch or `providers.poTokenProvider`, asked only when googlevideo wants one
+    /// Returns nil when the response has no SABR stream, and for downloads, which need a real URL. The GVS PoToken
+    /// is `options.streamingDataPoToken` if already minted, else the pending prefetch, then `providers.poTokenProvider`,
+    /// asked only when googlevideo wants one
     static func resolveSabr(
         videoId: String,
         client: YouTubeClient = .webRemix,
@@ -20,6 +21,7 @@ public extension StreamFallback {
         providers: StreamResolveProviders = .none,
         proxy: SabrProxy = .shared
     ) async throws -> PlaybackResult? {
+        guard !options.forDownload else { return nil }
         let signatureTimestamp = client.useSignatureTimestamp ? await providers.signatureTimestamp?() : nil
         let raw = try await innerTube.player(
             videoId: videoId,
@@ -36,7 +38,8 @@ public extension StreamFallback {
             client: client,
             poToken: options.streamingDataPoToken,
             audioQuality: options.audioQuality,
-            audioTrack: options.audioTrack
+            audioTrack: options.audioTrack,
+            preferredFormat: options.preferredFormat
         ) else { return nil }
 
         if bootstrap.needsNTransform {
@@ -49,11 +52,9 @@ public extension StreamFallback {
             bootstrap = rewritten
         }
 
-        // Inside the fallback chain the pending token shares the prefetch already minting
-        let latePoToken: (@Sendable () async -> String?)? = options.pendingStreamingDataPoToken
-            ?? providers.poTokenProvider.map { provider in
-                { @Sendable in await provider(videoId)?.streamingDataPoToken }
-            }
+        let latePoToken = sabrLatePoToken(
+            videoId: videoId, pending: options.pendingStreamingDataPoToken, provider: providers.poTokenProvider
+        )
         let url = try await proxy.load(bootstrap, latePoToken: latePoToken)
 
         let details = response?.videoDetails
@@ -92,6 +93,22 @@ public extension StreamFallback {
         ))
         SwiftyTubeLog.debug("SABR: \(client.clientName) itag=\(format.itag) served from the local proxy")
         return result
+    }
+}
+
+extension StreamFallback {
+    /// The pending prefetch's token, or one minted by `provider` once the chain has cancelled that prefetch
+    static func sabrLatePoToken(
+        videoId: String,
+        pending: (@Sendable () async -> String?)?,
+        provider: (@Sendable (String) async -> PoTokenResult?)?
+    ) -> (@Sendable () async -> String?)? {
+        guard pending != nil || provider != nil else { return nil }
+        return {
+            if let pending, let token = await pending() { return token }
+            guard let provider else { return nil }
+            return await provider(videoId)?.streamingDataPoToken
+        }
     }
 }
 

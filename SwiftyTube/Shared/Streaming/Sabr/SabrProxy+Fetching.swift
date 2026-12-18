@@ -19,8 +19,8 @@ extension SabrProxy {
             drop(oldest.id, from: track, failure: nil)
         }
         let (startMs, expectedStart) = plan(track, targetByte: targetByte, attempt: attempt)
-        let id = track.nextFetcherId
-        track.nextFetcherId += 1
+        let id = nextFetcherId
+        nextFetcherId += 1
         let fetcher = Fetcher(id: id, targetByte: targetByte, expectedStart: expectedStart)
         track.fetchers[id] = fetcher
         let stream = SabrAudioStream(
@@ -58,8 +58,9 @@ extension SabrProxy {
         // No index: estimate by bitrate, a little early, and skip the bytes before the target
         let media = max(1, layout.totalLength - layout.initLength)
         let fraction = Double(targetByte - layout.initLength) / Double(media)
-        let estimate = Int64(Double(track.bootstrap.durationMs) * fraction) - Int64(attempt + 1) * 5000
-        return (min(max(0, estimate), lastMs), targetByte)
+        let estimate = Double(track.bootstrap.durationMs) * fraction - Double(attempt + 1) * 5000
+        // Clamped as a Double: a duration near `Int64.max` would not convert back
+        return (estimate.isFinite && estimate < Double(lastMs) ? Int64(max(0, estimate)) : lastMs, targetByte)
     }
 
     /// Takes one chunk from a fetcher; holds the fetcher while it is far ahead of its readers
@@ -76,7 +77,8 @@ extension SabrProxy {
         }
         guard let layout = track.layout else { throw SabrError("SABR media arrived before the init segment") }
         let start = placement(of: chunk, in: layout)
-        guard start >= layout.initLength, start + Int64(chunk.data.count) <= layout.totalLength else {
+        // Compared without adding to `start`, which the server chose
+        guard start >= layout.initLength, Int64(chunk.data.count) <= layout.totalLength - start else {
             throw SabrError("SABR segment \(chunk.sequenceNumber ?? -1) lies outside the file")
         }
         track.cache.insert(chunk.data, at: start)

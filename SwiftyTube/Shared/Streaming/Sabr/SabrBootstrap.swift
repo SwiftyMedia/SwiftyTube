@@ -81,13 +81,14 @@ public struct SabrBootstrap: Sendable {
         return copy
     }
 
-    /// Reads a raw `/player` response; nil when it has no SABR stream SwiftyTube can play
+    /// Reads a raw `/player` response, taking `preferredFormat` while it is eligible; nil when it has no SABR stream SwiftyTube can play
     public static func from(
         playerResponse: [String: Any],
         client: YouTubeClient,
         poToken: String? = nil,
         audioQuality: AudioQuality = .auto,
-        audioTrack: AudioTrackPreference = .original
+        audioTrack: AudioTrackPreference = .original,
+        preferredFormat: Format? = nil
     ) -> SabrBootstrap? {
         guard let streaming = playerResponse["streamingData"] as? [String: Any],
               let url = streaming["serverAbrStreamingUrl"] as? String, !url.isEmpty else { return nil }
@@ -99,7 +100,11 @@ public struct SabrBootstrap: Sendable {
 
         let details = playerResponse["videoDetails"] as? [String: Any]
         guard let videoId = details?["videoId"] as? String, !videoId.isEmpty else { return reject("no video ID") }
-        let lengthMs = (details?["lengthSeconds"] as? String).flatMap(Int64.init).map { $0 * 1000 }
+        // Out of range counts as absent
+        let lengthMs = (details?["lengthSeconds"] as? String).flatMap(Int64.init).flatMap { seconds -> Int64? in
+            let (ms, overflow) = seconds.multipliedReportingOverflow(by: 1000)
+            return overflow || ms <= 0 ? nil : ms
+        }
 
         let configPath = ["playerConfig", "mediaCommonConfig", "mediaUstreamerRequestConfig", "videoPlaybackUstreamerConfig"]
         guard let encodedConfig = value(at: configPath, in: playerResponse) as? String,
@@ -107,27 +112,31 @@ public struct SabrBootstrap: Sendable {
             return reject("no videoPlaybackUstreamerConfig")
         }
 
-        let formats = ((streaming["adaptiveFormats"] as? [[String: Any]]) ?? []).compactMap(decodeFormat)
+        // One by one, so a null or malformed entry drops only itself
+        let formats = ((streaming["adaptiveFormats"] as? [Any]) ?? []).compactMap { ($0 as? [String: Any]).flatMap(decodeFormat) }
         let candidates = formats.filter { format in
             let mime = format.mimeType?.lowercased() ?? ""
             return format.isAudioOnly && (mime.hasPrefix("audio/webm") || mime.hasPrefix("audio/mp4"))
                 && (format.itag ?? 0) > 0 && lastModified(format) > 0
                 && (approxDuration(format) ?? lengthMs ?? 0) > 0
         }
-        guard let audio = FormatSelector.bestAudioFormat(from: candidates, preference: audioQuality, track: audioTrack),
+        guard let audio = preferred(preferredFormat, in: candidates)
+            ?? FormatSelector.bestAudioFormat(from: candidates, preference: audioQuality, track: audioTrack),
               let itag = audio.itag, let mimeType = audio.mimeType else {
             return reject("no audio format with a SABR identity")
         }
         guard let durationMs = approxDuration(audio) ?? lengthMs, durationMs > 0 else { return reject("no duration") }
 
         let discard = formats
-            .filter { !$0.isAudioOnly && ($0.height ?? 0) > 0 && lastModified($0) > 0 }
+            .filter { !$0.isAudioOnly && ($0.itag ?? 0) > 0 && ($0.height ?? 0) > 0 && lastModified($0) > 0 }
             .min { ($0.height ?? 0, $0.bitrate ?? 0) < ($1.height ?? 0, $1.bitrate ?? 0) }
-            .map { format in
-                DiscardVideo(
-                    formatId: SabrFormatId(itag: format.itag ?? 0, lastModified: lastModified(format), xtags: format.xtags),
-                    height: format.height ?? 144
-                )
+            .flatMap { format in
+                format.itag.map { itag in
+                    DiscardVideo(
+                        formatId: SabrFormatId(itag: itag, lastModified: lastModified(format), xtags: format.xtags),
+                        height: format.height ?? 144
+                    )
+                }
             }
 
         let visitorData = (playerResponse["responseContext"] as? [String: Any])?["visitorData"] as? String
@@ -147,7 +156,7 @@ public struct SabrBootstrap: Sendable {
                 lastModified: lastModified(audio),
                 xtags: audio.xtags,
                 mimeType: mimeType,
-                contentLength: audio.contentLength.flatMap(Int64.init),
+                contentLength: audio.contentLength.flatMap(Int64.init).flatMap { $0 > 0 ? $0 : nil },
                 approxDurationMs: approxDuration(audio),
                 bitrate: audio.bitrate ?? 0,
                 audioQuality: audio.audioQuality,
@@ -204,8 +213,16 @@ public struct SabrBootstrap: Sendable {
     }
 
     private static func decodeFormat(_ raw: [String: Any]) -> Format? {
-        guard let data = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
+        guard JSONSerialization.isValidJSONObject(raw), let data = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
         return try? JSONDecoder().decode(Format.self, from: data)
+    }
+
+    /// The candidate with the preferred itag, language and Stable volume setting, as the URL resolver matches it
+    private static func preferred(_ preferred: Format?, in candidates: [Format]) -> Format? {
+        guard let preferred, let itag = preferred.itag else { return nil }
+        return candidates.first {
+            $0.itag == itag && $0.audioTrack?.id == preferred.audioTrack?.id && ($0.isDrc == true) == (preferred.isDrc == true)
+        }
     }
 
     private static func lastModified(_ format: Format) -> Int64 {

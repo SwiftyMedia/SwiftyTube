@@ -109,6 +109,37 @@ struct YouTubeMusicPlaylistParserTests {
         #expect(page.duration == 60)
     }
 
+    @Test("Grouped counts parse whole and overflowing lengths are rejected without trapping")
+    func hostileHeader() {
+        func header(_ runs: String) -> [String: Any] {
+            playlistPage(#"""
+            { "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Big" }] }, "secondSubtitle": { "runs": [\#(runs)] } } }
+            """#)
+        }
+        let grouped = YouTubeMusicPlaylistParser.page(firstPage: header(#"{ "text": "1,234 songs" }, { "text": "7 minutes" }"#), rows: [])
+        #expect(grouped.songCount == 1234)
+        #expect(grouped.duration == 420)
+
+        let minutes = YouTubeMusicPlaylistParser.page(firstPage: header(#"{ "text": "9223372036854775807 minutes" }"#), rows: [])
+        #expect(minutes.duration == 0)
+        let hours = YouTubeMusicPlaylistParser.page(firstPage: header(#"{ "text": "9223372036854775807 hours" }"#), rows: [])
+        #expect(hours.duration == 0)
+    }
+
+    @Test("An overflowing track sum keeps the header length")
+    func overflowingTrackSum() {
+        let firstPage = playlistPage(#"""
+        { "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Long" }] }, "secondSubtitle": { "runs": [{ "text": "2 hours" }] } } }
+        """#)
+        let rows: [[String: Any]] = [
+            ["musicResponsiveListItemRenderer": ["videoId": "x", "lengthSeconds": "9223372036854775807"]],
+            ["musicResponsiveListItemRenderer": ["videoId": "y", "lengthSeconds": "1"]]
+        ]
+        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: rows)
+        #expect(page.songs.count == 2)
+        #expect(page.duration == 7200)
+    }
+
     @Test("Page without a header keeps defaults")
     func noHeader() {
         let page = YouTubeMusicPlaylistParser.page(firstPage: [:], rows: [])

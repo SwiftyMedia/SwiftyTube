@@ -61,12 +61,20 @@ public enum YouTubeMusicItemParser: Sendable {
         return song
     }
 
-    /// An album card; nil without a browse id
+    /// An album card, credits and year from its subtitle; nil without a browse id
     public static func album(_ renderer: [String: Any]) -> YouTubeMusicAlbum? {
         guard let browseId = browseId(of: renderer) else { return nil }
+        var runs = InnerTubeDecode.array(at: ["subtitle", "runs"], in: renderer) ?? []
+        // Drop a leading release type ("Single", "EP"), which credits no one
+        if let label = (runs.first?["text"] as? String)?.trimmingCharacters(in: .whitespaces).lowercased(),
+           releaseTypeLabels.contains(label) {
+            runs.removeFirst()
+        }
         return YouTubeMusicAlbum(
             browseId: browseId,
             title: InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) ?? "Unknown",
+            artists: ArtistCredits.parse(runs: runs),
+            year: runs.lazy.compactMap { ($0["text"] as? String).flatMap(bareYear) }.first,
             thumbnailUrl: twoRowThumbnail(renderer),
             playlistId: watchPlaylistId(of: renderer),
             isExplicit: isExplicit(renderer)
@@ -126,6 +134,11 @@ public enum YouTubeMusicItemParser: Sendable {
                 let trimmed = text.trimmingCharacters(in: .whitespaces)
                 if trimmed.isEmpty || trimmed == "•" || trimmed.contains(":") { continue }
                 let lower = trimmed.lowercased()
+                // A spoken length ("1 hr") is never the date; a relative date ("2 hours ago") is
+                if !lower.contains("ago"), let spoken = DurationFormat.parseSpoken(trimmed) {
+                    if duration == 0 { duration = spoken }
+                    continue
+                }
                 if lower.contains("view") || lower.contains("listening") || lower.contains("download") {
                     viewsText = viewsText ?? trimmed
                 } else if publishDate == nil {
@@ -133,11 +146,13 @@ public enum YouTubeMusicItemParser: Sendable {
                 }
             }
         }
+        // List rows carry the title in the first flex column and art in `musicThumbnailRenderer`
+        let flexTitle = (renderer["flexColumns"] as? [[String: Any]]).flatMap { flexText($0, index: 0) }
         return YouTubeMusicEpisode(
             videoId: videoId,
-            title: InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) ?? "Unknown",
+            title: InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) ?? flexTitle ?? "Unknown",
             duration: duration,
-            thumbnailUrl: twoRowThumbnail(renderer),
+            thumbnailUrl: twoRowThumbnail(renderer) ?? responsiveThumbnail(renderer),
             publishDate: publishDate,
             descriptionText: InnerTubeJSON.runsText(renderer["description"] as? [String: Any]),
             viewsText: viewsText
@@ -287,6 +302,9 @@ extension YouTubeMusicItemParser {
             .trimmingCharacters(in: .whitespaces).lowercased() == "video"
         return stats
     }
+
+    /// Subtitle labels that type an album card rather than credit anyone
+    private static let releaseTypeLabels: Set<String> = ["album", "single", "ep", "audiobook"]
 
     /// A bare four-digit release year
     static func bareYear(_ text: String) -> Int? {
