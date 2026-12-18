@@ -56,7 +56,7 @@ enum RequestBuilder: Sendable {
 
     /// Prefers the modern `_u` triple-hash form when the session carries a
     /// `DATASYNC_ID` user id; falls back to the legacy single hash.
-    private static func authorizationHeader(auth: AuthState, origin: String) -> String? {
+    static func authorizationHeader(auth: AuthState, origin: String) -> String? {
         if let dataSyncId = auth.dataSyncId,
            let userSessionId = SAPISIDAuth.userSessionId(fromDataSyncId: dataSyncId) {
             return SAPISIDAuth.authorizationHeader(
