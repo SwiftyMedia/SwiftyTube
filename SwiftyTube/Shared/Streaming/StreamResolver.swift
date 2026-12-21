@@ -226,6 +226,10 @@ public enum StreamResolver: Sendable {
                 "video formats: \(allFormats.filter { $0.width != nil }.count))"
         )
 
+        if response.videoDetails?.isLive == true {
+            return try await liveResult(response, videoId: videoId, client: client, using: innerTube, options: options)
+        }
+
         let selectedFormat: Format
         if let preferred = options.preferredFormat,
            let fresh = adaptiveFormats.first(where: {
@@ -350,6 +354,49 @@ public enum StreamResolver: Sendable {
                 "itag=\(result.itag) quality=\(result.audioQuality) bitrate=\(result.bitrate)"
         )
 
+        return result
+    }
+
+    /// A live stream's adaptive URLs serve one 5-second segment, so it plays from its HLS manifest: the audio rendition, or the whole manifest for video
+    private static func liveResult(
+        _ response: PlayerResponse,
+        videoId: String,
+        client: YouTubeClient,
+        using innerTube: InnerTubeClient,
+        options: StreamResolveOptions
+    ) async throws -> PlaybackResult {
+        guard !options.forDownload else { throw StreamError.unplayable(reason: "Live streams can't be downloaded") }
+        guard let manifest = response.streamingData?.hlsManifestUrl, !manifest.isEmpty, let baseURL = URL(string: manifest) else {
+            SwiftyTubeLog.debug("\(client.clientName) returned no HLS manifest for a live stream")
+            throw StreamError.noSuitableFormat
+        }
+        // Fetching the manifest also checks this client's URL works
+        let playlist = try await HLSMultivariantPlaylist.fetch(url: manifest, session: innerTube.session)
+        let audio = options.preferVideo ? nil : HLSMultivariantPlaylist.bestAudioRendition(in: playlist, baseURL: baseURL)
+        let hasVideoContent = HLSMultivariantPlaylist.variants(in: playlist).contains { ($0.height ?? 0) >= 480 }
+        let details = response.videoDetails
+        let result = PlaybackResult(
+            streamUrl: audio?.uri ?? manifest,
+            itag: 0,
+            mimeType: "application/x-mpegURL" + (audio?.codec.map { "; codecs=\"\($0)\"" } ?? ""),
+            bitrate: 0,
+            audioQuality: "",
+            videoId: details?.videoId ?? videoId,
+            title: details?.title,
+            author: details?.author,
+            duration: nil,
+            expiresInSeconds: response.streamingData?.expiresInSeconds.flatMap(Int.init) ?? 0,
+            clientName: client.clientName,
+            musicVideoType: details?.musicVideoType,
+            hasVideoContent: hasVideoContent,
+            muxedStreamUrl: hasVideoContent ? manifest : nil,
+            loudnessDb: nil,
+            isLive: true
+        )
+        SwiftyTubeLog.debug(
+            "Live stream: playing HLS \(audio == nil ? "manifest" : "audio rendition \(audio?.codec ?? "?")") " +
+                "title=\"\(result.title ?? "?")\" author=\"\(result.author ?? "?")\""
+        )
         return result
     }
 

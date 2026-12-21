@@ -30,6 +30,8 @@ public struct PlaybackResult: Sendable, Hashable, Codable {
     public let muxedHeight: Int?
     /// Loudness of the selected stream against YouTube's target, in dB, for `VolumeNormalization`
     public let loudnessDb: Double?
+    /// A live stream: it has no duration and can't be seeked or faded out of
+    public let isLive: Bool
 
     public init(
         streamUrl: String,
@@ -48,7 +50,8 @@ public struct PlaybackResult: Sendable, Hashable, Codable {
         muxedStreamUrl: String?,
         muxedWidth: Int? = nil,
         muxedHeight: Int? = nil,
-        loudnessDb: Double?
+        loudnessDb: Double?,
+        isLive: Bool = false
     ) {
         self.streamUrl = streamUrl
         self.itag = itag
@@ -67,6 +70,7 @@ public struct PlaybackResult: Sendable, Hashable, Codable {
         self.muxedWidth = muxedWidth
         self.muxedHeight = muxedHeight
         self.loudnessDb = loudnessDb
+        self.isLive = isLive
     }
 
     /// Whether a real (watchable) video exists — not just an auto-generated

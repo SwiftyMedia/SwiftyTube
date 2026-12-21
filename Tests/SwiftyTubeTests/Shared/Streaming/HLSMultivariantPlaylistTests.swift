@@ -48,6 +48,28 @@ struct HLSMultivariantPlaylistTests {
         #expect(HLSMultivariantPlaylist.variant(for: .p240, in: large)?.height == 360)
     }
 
+    @Test("Audio-only playback takes the rendition the best variant uses, made absolute")
+    func bestAudioRendition() throws {
+        let live = """
+        #EXTM3U
+        #EXT-X-INDEPENDENT-SEGMENTS
+        #EXT-X-MEDIA:URI="https://m/audio233.m3u8",TYPE=AUDIO,GROUP-ID="233",NAME="Default",DEFAULT=YES
+        #EXT-X-MEDIA:URI="audio234.m3u8",TYPE=AUDIO,GROUP-ID="234",NAME="Default",DEFAULT=YES
+        #EXT-X-STREAM-INF:BANDWIDTH=507418,CODECS="avc1.4D4015,mp4a.40.5",RESOLUTION=426x240,AUDIO="233"
+        https://m/240.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=4561186,CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080,AUDIO="234"
+        https://m/1080.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=269034,CODECS="avc1.42C00B,mp4a.40.5",RESOLUTION=256x144,AUDIO="233"
+        https://m/144.m3u8
+        """
+        let base = try #require(URL(string: "https://m/api/master.m3u8"))
+        let rendition = HLSMultivariantPlaylist.bestAudioRendition(in: live, baseURL: base)
+        #expect(rendition == HLSAudioRendition(uri: "https://m/api/audio234.m3u8", codec: "mp4a.40.2"))
+        // Muxed variants without audio renditions leave nothing to pick
+        let muxed = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"avc1,mp4a.40.2\"\nhttps://m/a.m3u8\n"
+        #expect(HLSMultivariantPlaylist.bestAudioRendition(in: muxed, baseURL: base) == nil)
+    }
+
     @Test("Attribute lists keep quoted values whole")
     func attributes() {
         let attrs = HLSMultivariantPlaylist.attributes(#"BANDWIDTH=1,CODECS="a,b",AUDIO="x""#[...])

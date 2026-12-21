@@ -22,6 +22,18 @@ public struct HLSVariant: Sendable, Hashable {
     }
 }
 
+/// One `#EXT-X-MEDIA` audio rendition: a media playlist of audio-only segments
+public struct HLSAudioRendition: Sendable, Hashable {
+    public var uri: String
+    /// The audio codec the variants using it list, such as `mp4a.40.2`
+    public var codec: String?
+
+    public init(uri: String, codec: String? = nil) {
+        self.uri = uri
+        self.codec = codec
+    }
+}
+
 /// Reads YouTube's live HLS multivariant playlists. The video variants reference
 /// separate audio renditions, so players should load a multivariant playlist
 /// (this one, or `singleVariant`'s cut of it), never a variant's URI alone.
@@ -60,6 +72,32 @@ public enum HLSMultivariantPlaylist {
             return best
         }
         return variants.min { ($0.height ?? 0, $0.bandwidth) < ($1.height ?? 0, $1.bandwidth) }
+    }
+
+    /// The audio rendition the highest-bandwidth variant uses, with an absolute URI, for audio-only playback
+    public static func bestAudioRendition(in playlist: String, baseURL: URL) -> HLSAudioRendition? {
+        var media: [[String: String]] = []
+        var best: [String: String]?
+        let rate = { (attrs: [String: String]?) in attrs?["BANDWIDTH"].flatMap(Int.init) ?? -1 }
+        for rawLine in playlist.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#EXT-X-MEDIA:") {
+                media.append(attributes(line.dropFirst("#EXT-X-MEDIA:".count)))
+            } else if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                let attrs = attributes(line.dropFirst("#EXT-X-STREAM-INF:".count))
+                if attrs["AUDIO"] != nil, rate(attrs) > rate(best) { best = attrs }
+            }
+        }
+        guard let group = best?["AUDIO"] else { return nil }
+        let renditions = media.filter { $0["TYPE"] == "AUDIO" && $0["GROUP-ID"] == group && $0["URI"] != nil }
+        guard let chosen = renditions.first(where: { $0["DEFAULT"] == "YES" }) ?? renditions.first,
+              let uri = chosen["URI"],
+              let absolute = URL(string: uri, relativeTo: baseURL)?.absoluteString else { return nil }
+        let codec = best?["CODECS"]?
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { $0.hasPrefix("mp4a") || $0.hasPrefix("opus") || $0.hasPrefix("ac-3") || $0.hasPrefix("ec-3") }
+        return HLSAudioRendition(uri: absolute, codec: codec)
     }
 
     /// The playlist cut to one variant and its renditions, with absolute URIs, so FFmpeg doesn't probe every variant
