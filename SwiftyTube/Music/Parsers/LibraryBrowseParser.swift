@@ -361,7 +361,7 @@ extension LibraryBrowseParser {
         let artists = artistsText.filter {
             let trimmed = $0.trimmingCharacters(in: .whitespaces)
             let lower = trimmed.lowercased()
-            guard trimmed != " • " && !trimmed.hasPrefix("http") else { return false }
+            guard !trimmed.isEmpty && trimmed != "•" && !trimmed.hasPrefix("http") else { return false }
             if nonArtistLabels.contains(lower) { return false }
             if conjunctions.contains(lower) { return false }
             let viewsPattern = "^\\d+(\\.\\d+)?[KMBT]?\\s*(views|downloads|listeners|subscribers)$"

@@ -107,6 +107,16 @@ struct LibraryBrowseParserTests {
         #expect(song?.artists.first == "Boards of Canada")
     }
 
+    @Test("Song artists leave out separators and view counts")
+    func songArtistsSkipSeparators() {
+        let item = listItem(
+            title: "Back One Day (Outro Song)",
+            subtitle: ["TheFatRat", ", ", "NEFFEX", " • ", "2.3M views"],
+            videoId: "def456"
+        )
+        #expect(LibraryBrowseParser.parseSong(item)?.artists == ["TheFatRat", "NEFFEX"])
+    }
+
     @Test("Albums and podcasts parse")
     func albumsAndPodcasts() {
         let albumJson = shelfResponse(items: [

@@ -38,6 +38,14 @@ public enum YouTubeMusicPlaylistParser: Sendable {
         return total
     }
 
+    /// Track count the page's header states ("100 songs"), nil when it states none
+    static func headerSongCount(in json: [String: Any]) -> Int? {
+        guard let header = header(in: json) else { return nil }
+        var page = YouTubeMusicPlaylistPage()
+        applySecondSubtitle(header, to: &page)
+        return page.songCount > 0 ? page.songCount : nil
+    }
+
     /// Songs of playlist track rows, rows without a video id dropped
     public static func songs(inRows rows: [[String: Any]]) -> [YouTubeMusicSong] {
         rows.compactMap { row in

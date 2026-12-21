@@ -77,11 +77,45 @@ public actor PlaylistDetailService {
     /// `onPage` is invoked after every page's rows are extracted (first page
     /// included), letting callers render progress before the full playlist
     /// has been fetched.
+    /// Refetches once when the header lists songs but no row has a video id, then throws rather than return an empty playlist
     public func fetchPlaylistRows(
         playlistId: String,
         maxPages: Int = 100,
         throwOnTruncation: Bool = false,
         onPage: (([String: Any], [[String: Any]]) async -> Void)? = nil
+    ) async throws -> (firstPage: [String: Any], rows: [[String: Any]]) {
+        let fetched = try await fetchAllRows(
+            playlistId: playlistId, maxPages: maxPages, throwOnTruncation: throwOnTruncation, onPage: onPage
+        )
+        guard let listed = Self.missingTrackCount(firstPage: fetched.firstPage, rows: fetched.rows) else { return fetched }
+        SwiftyTubeLog.notice("fetchPlaylist \(playlistId): header lists \(listed) songs but no row came back, retrying")
+        let retried = try await fetchAllRows(
+            playlistId: playlistId, maxPages: maxPages, throwOnTruncation: throwOnTruncation, onPage: onPage
+        )
+        if let listed = Self.missingTrackCount(firstPage: retried.firstPage, rows: retried.rows) {
+            SwiftyTubeLog.error("fetchPlaylist \(playlistId): still no row for \(listed) listed songs")
+            if let dumpPath = Self.dumpDiagnosticJSON(playlistId: playlistId, json: retried.firstPage) {
+                SwiftyTubeLog.error("fetchPlaylist \(playlistId): dumped response JSON to \(dumpPath)")
+            }
+            throw InnerTubeError.invalidResponseContent("playlist lists \(listed) songs but its page had none")
+        }
+        return retried
+    }
+
+    /// The header's song count when it lists songs but no row has a video id
+    private static func missingTrackCount(firstPage: [String: Any], rows: [[String: Any]]) -> Int? {
+        let hasTrack = rows.contains { row in
+            (row["musicResponsiveListItemRenderer"] as? [String: Any]).flatMap(playlistRowVideoId) != nil
+        }
+        return hasTrack ? nil : YouTubeMusicPlaylistParser.headerSongCount(in: firstPage)
+    }
+
+    /// Every page's rows, following continuations; throws when no page had a playlist shelf
+    private func fetchAllRows(
+        playlistId: String,
+        maxPages: Int,
+        throwOnTruncation: Bool,
+        onPage: (([String: Any], [[String: Any]]) async -> Void)?
     ) async throws -> (firstPage: [String: Any], rows: [[String: Any]]) {
         // Stored ids may already carry the prefix (library rows keep the
         // endpoint's VL… id); blindly prepending yields VLVL… and the server
