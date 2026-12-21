@@ -66,6 +66,49 @@ struct YouTubeMusicAlbumParserTests {
         #expect(page.songs.map(\.thumbnailUrl) == ["cover", "cover"])
     }
 
+    @Test("Tracks without their own credits take the album's artists and title, as a single's page leaves them out")
+    func tracksTakeAlbumCredits() {
+        let json = albumJSON(#"""
+        { "contents": { "twoColumnBrowseResultsRenderer": {
+          "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+            { "musicResponsiveHeaderRenderer": {
+              "title": { "runs": [{ "text": "protocol (feat. Jades)" }] },
+              "straplineTextOne": { "runs": [
+                { "text": "Sewerperson", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCsewer" } } }
+              ] },
+              "subtitle": { "runs": [{ "text": "Single" }, { "text": " • " }, { "text": "2026" }] }
+            } }
+          ] } } } }],
+          "secondaryContents": { "sectionListRenderer": { "contents": [
+            { "musicShelfRenderer": { "contents": [
+              { "musicResponsiveListItemRenderer": {
+                "playlistItemData": { "videoId": "own" },
+                "flexColumns": [
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "protocol (feat. Jades)" }] } } },
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": {} } },
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "80K plays" }] } } }
+                ]
+              } },
+              { "musicResponsiveListItemRenderer": {
+                "playlistItemData": { "videoId": "guest" },
+                "flexColumns": [
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Remix" }] } } },
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                    { "text": "Guest", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCguest" } } }
+                  ] } } }
+                ]
+              } }
+            ] } }
+          ] } }
+        } } }
+        """#)
+        let songs = YouTubeMusicAlbumParser.page(in: json).songs
+        #expect(songs.first?.artists == [ArtistCredit(name: "Sewerperson", browseId: "UCsewer")])
+        #expect(songs.first?.album == "protocol (feat. Jades)")
+        #expect(songs.last?.artists == [ArtistCredit(name: "Guest", browseId: "UCguest")])
+        #expect(songs.map(\.title) == ["protocol (feat. Jades)", "Remix"])
+    }
+
     @Test("Legacy page reads the detail header, menu playlist and counts tracks")
     func legacyAlbum() {
         let json = albumJSON(#"""

@@ -29,7 +29,7 @@ public enum YouTubeMusicAlbumParser: Sendable {
             page.playlistId = list
         }
 
-        page.songs = songs(in: json, firstTabSection: firstTabSection, fallbackThumbnail: page.thumbnailUrl)
+        page.songs = songs(in: json, firstTabSection: firstTabSection, header: page)
         if page.songCount == 0 { page.songCount = page.songs.count }
         return page
     }
@@ -82,25 +82,25 @@ public enum YouTubeMusicAlbumParser: Sendable {
     }
 
     /// Tracks of a two-column page's secondary column (else its first tab section), or of every single-column section
-    private static func songs(in json: [String: Any], firstTabSection: [String: Any]?, fallbackThumbnail: String?) -> [YouTubeMusicSong] {
+    private static func songs(in json: [String: Any], firstTabSection: [String: Any]?, header: YouTubeMusicAlbumPage) -> [YouTubeMusicSong] {
         var shelves: [[String: Any]] = []
         if let twoColumn = InnerTubeDecode.dict(at: ["contents", "twoColumnBrowseResultsRenderer"], in: json) {
             shelves = InnerTubeDecode.array(at: ["secondaryContents", "sectionListRenderer", "contents"], in: twoColumn) ?? []
-            let songs = shelves.flatMap { shelfSongs($0, fallbackThumbnail: fallbackThumbnail) }
+            let songs = shelves.flatMap { shelfSongs($0, header: header) }
             if songs.isEmpty, let firstTabSection {
-                return shelfSongs(firstTabSection, fallbackThumbnail: fallbackThumbnail)
+                return shelfSongs(firstTabSection, header: header)
             }
             return songs
         }
         shelves = BrowseLens.browseSections(json) ?? []
-        return shelves.flatMap { shelfSongs($0, fallbackThumbnail: fallbackThumbnail) }
+        return shelves.flatMap { shelfSongs($0, header: header) }
     }
 
-    /// Track rows carry no artwork of their own, so they get the album's
-    private static func shelfSongs(_ section: [String: Any], fallbackThumbnail: String?) -> [YouTubeMusicSong] {
+    /// Track rows leave out the artwork, artists and album the header shows, so they take the album's
+    private static func shelfSongs(_ section: [String: Any], header: YouTubeMusicAlbumPage) -> [YouTubeMusicSong] {
         // An item section wraps its shelves one level deeper
         if let inner = InnerTubeDecode.array(at: ["itemSectionRenderer", "contents"], in: section) {
-            return inner.flatMap { shelfSongs($0, fallbackThumbnail: fallbackThumbnail) }
+            return inner.flatMap { shelfSongs($0, header: header) }
         }
         // Music shelves may nest rows in `content.musicShelfContentsRenderer`
         let rows = InnerTubeDecode.array(at: ["musicPlaylistShelfRenderer", "contents"], in: section)
@@ -109,7 +109,9 @@ public enum YouTubeMusicAlbumParser: Sendable {
         return rows.compactMap { row in
             guard let renderer = row["musicResponsiveListItemRenderer"] as? [String: Any],
                   var song = YouTubeMusicItemParser.song(renderer) else { return nil }
-            if song.thumbnailUrl == nil { song.thumbnailUrl = fallbackThumbnail }
+            if song.thumbnailUrl == nil { song.thumbnailUrl = header.thumbnailUrl }
+            if song.artists.isEmpty { song.artists = header.artists }
+            if song.album == nil { song.album = header.title }
             return song
         }
     }
