@@ -23,6 +23,10 @@ public struct StreamResolveOptions: Sendable {
     /// Resolution cap for the returned muxed stream, and for the video-only
     /// half of a split stream in `StreamFallback.resolveVideoStream`.
     public var videoQuality: VideoQuality
+    /// Codecs besides H.264 the player decodes in hardware, for 1440p and
+    /// 2160p in `StreamFallback.resolveVideoStream`; empty stays with H.264
+    /// and other MP4 streams
+    public var tallVideoCodecs: Set<VideoCodec>
     /// Prefer a video-bearing format when resolving video playback.
     public var preferVideo: Bool
     /// Language for videos with dubs; the original by default
@@ -40,6 +44,7 @@ public struct StreamResolveOptions: Sendable {
         audioQuality: AudioQuality = .auto,
         downloadQuality: DownloadQuality = .high,
         videoQuality: VideoQuality = .auto,
+        tallVideoCodecs: Set<VideoCodec> = [],
         preferVideo: Bool = false,
         audioTrack: AudioTrackPreference = .original
     ) {
@@ -50,6 +55,7 @@ public struct StreamResolveOptions: Sendable {
         self.audioQuality = audioQuality
         self.downloadQuality = downloadQuality
         self.videoQuality = videoQuality
+        self.tallVideoCodecs = tallVideoCodecs
         self.preferVideo = preferVideo
         self.audioTrack = audioTrack
     }

@@ -50,7 +50,7 @@ public struct YouTubePlaylistAccess: Sendable, Equatable {
 }
 
 public extension YouTubeFeedParser {
-    /// Ownership from the video list's `isEditable`/`canReorder`, privacy and description from the header, saved state from its Save toggle
+    /// Ownership from the video list's `isEditable`/`canReorder` or, when it's empty, the header's Delete; privacy and description from the header, saved state from its Save toggle
     static func playlistAccess(in json: [String: Any]) -> YouTubePlaylistAccess {
         var access = YouTubePlaylistAccess()
         if let contents = json["contents"] {
@@ -64,6 +64,10 @@ public extension YouTubeFeedParser {
             at: ["header", "pageHeaderRenderer", "content", "pageHeaderViewModel"], in: json
         ) else { return access }
 
+        // An empty playlist has no video list to say it's yours
+        walk(header["actions"] ?? [:]) { _, key in
+            if key == "deletePlaylistEndpoint" { access.isEditable = true }
+        }
         let rows = InnerTubeDecode.array(at: ["metadata", "contentMetadataViewModel", "metadataRows"], in: header) ?? []
         let words = rows.flatMap { $0["metadataParts"] as? [[String: Any]] ?? [] }
             .compactMap { InnerTubeDecode.string(at: ["text", "content"], in: $0) }

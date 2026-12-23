@@ -117,10 +117,12 @@ public struct ResolvedVideoStream: Sendable {
     public var stream: VideoStream
     /// Broadcasting right now; `stream` is then the HLS multivariant playlist.
     public var isLive: Bool
-    /// Live only: bandwidth of the HLS variant matching the requested
-    /// quality, for players that pick variants by bitrate (mpv's
-    /// `hls-bitrate`). nil lets the player choose.
+    /// HLS only: bandwidth of the variant matching the requested quality,
+    /// for players that pick variants by bitrate (mpv's `hls-bitrate`).
+    /// nil lets the player choose.
     public var hlsVariantBandwidth: Int?
+    /// The tallest picture the video has for this player, such as 2160; nil when unknown
+    public var tallestResolution: Int?
     public var clientName: String
     /// Loudness against YouTube's target in dB for `VolumeNormalization`; nil when unknown, e.g. live streams
     public var loudnessDb: Double?
@@ -129,12 +131,14 @@ public struct ResolvedVideoStream: Sendable {
         stream: VideoStream,
         isLive: Bool,
         hlsVariantBandwidth: Int? = nil,
+        tallestResolution: Int? = nil,
         clientName: String,
         loudnessDb: Double? = nil
     ) {
         self.stream = stream
         self.isLive = isLive
         self.hlsVariantBandwidth = hlsVariantBandwidth
+        self.tallestResolution = tallestResolution
         self.clientName = clientName
         self.loudnessDb = loudnessDb
     }
@@ -604,30 +608,21 @@ public enum StreamFallback: Sendable {
                     }
                     // Fetching the manifest also checks this client's URL works.
                     let playlist = try await HLSMultivariantPlaylist.fetch(url: hlsURL)
-                    let quality = request.options.videoQuality
-                    let bandwidth = quality == .auto
-                        ? nil
-                        : HLSMultivariantPlaylist.variant(
-                            for: quality,
-                            in: HLSMultivariantPlaylist.variants(in: playlist)
-                        )?.bandwidth
                     failing.succeeded(entry.client)
-                    return ResolvedVideoStream(
-                        stream: .hls(hlsURL),
-                        isLive: true,
-                        hlsVariantBandwidth: bandwidth,
-                        clientName: clientName
-                    )
+                    return hlsStream(hlsURL, playlist: playlist, isLive: true, options: request.options, clientName: clientName)
                 }
 
                 let allFormats = (streamingData.formats ?? []) + (streamingData.adaptiveFormats ?? [])
                 let videoQuality = request.options.videoQuality
+                let tallCodecs = request.options.tallVideoCodecs
 
                 var candidate: VideoCandidate?
                 if let muxed = FormatSelector.bestVideoFormat(from: allFormats, preference: videoQuality),
                    let url = muxed.url {
                     candidate = VideoCandidate(stream: .muxed(url), videoURL: url, loudnessDb: response.loudnessDb(of: muxed))
-                } else if let video = FormatSelector.bestVideoOnlyFormat(from: allFormats, preference: videoQuality),
+                } else if let video = FormatSelector.bestVideoOnlyFormat(
+                    from: allFormats, preference: videoQuality, tallCodecs: tallCodecs
+                ),
                           let videoURL = video.url,
                           let audio = FormatSelector.bestAudioFormat(
                               from: allFormats,
@@ -654,6 +649,7 @@ public enum StreamFallback: Sendable {
                         return ResolvedVideoStream(
                             stream: candidate.stream,
                             isLive: false,
+                            tallestResolution: FormatSelector.tallestResolution(in: allFormats, tallCodecs: tallCodecs),
                             clientName: clientName,
                             loudnessDb: candidate.loudnessDb
                         )
@@ -664,13 +660,15 @@ public enum StreamFallback: Sendable {
                 }
 
                 if let hlsURL, !hlsURL.isEmpty {
+                    // Without the playlist the player picks the variant itself
+                    let playlist = try? await HLSMultivariantPlaylist.fetch(url: hlsURL)
+                    try Task.checkCancellation()
                     failing.succeeded(entry.client)
-                    return ResolvedVideoStream(
-                        stream: .hls(hlsURL),
-                        isLive: false,
-                        clientName: clientName,
-                        loudnessDb: response.loudnessDb(of: nil)
+                    var resolved = hlsStream(
+                        hlsURL, playlist: playlist ?? "", isLive: false, options: request.options, clientName: clientName
                     )
+                    resolved.loudnessDb = response.loudnessDb(of: nil)
+                    return resolved
                 }
             } catch let upcoming as UpcomingLiveStreamError {
                 throw upcoming
@@ -682,6 +680,27 @@ public enum StreamFallback: Sendable {
         }
 
         throw lastError ?? StreamError.noSuitableFormat
+    }
+
+    /// A multivariant playlist with the variant for the quality asked for
+    private static func hlsStream(
+        _ url: String,
+        playlist: String,
+        isLive: Bool,
+        options: StreamResolveOptions,
+        clientName: String
+    ) -> ResolvedVideoStream {
+        let variants = HLSMultivariantPlaylist.variants(in: playlist)
+        let codecs = options.tallVideoCodecs
+        return ResolvedVideoStream(
+            stream: .hls(url),
+            isLive: isLive,
+            hlsVariantBandwidth: options.videoQuality == .auto
+                ? nil
+                : HLSMultivariantPlaylist.variant(for: options.videoQuality, in: variants, tallCodecs: codecs)?.bandwidth,
+            tallestResolution: HLSMultivariantPlaylist.playable(variants, tallCodecs: codecs).compactMap(\.resolution).max(),
+            clientName: clientName
+        )
     }
 
     /// A stream to play, and the URL that shows whether it opens

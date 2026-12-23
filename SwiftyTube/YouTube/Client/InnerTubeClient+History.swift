@@ -10,13 +10,16 @@ import Foundation
 public extension InnerTubeClient {
     /// Watch history (`FEhistory`). Signed-in only and a main-YouTube
     /// surface — pass a client backed by `.youtube` config. Paginate by
-    /// feeding `continuation` back in.
+    /// feeding `continuation` back in. With `query`, only what matches it, as
+    /// the history page's own search finds.
     func history(
+        query: String? = nil,
         continuation: String? = nil,
         client: YouTubeClient? = nil
     ) async throws -> YouTubeHistoryPage {
         let json = try await browse(
             browseId: YouTubeFeeds.history,
+            query: continuation == nil ? query : nil,
             continuation: continuation,
             client: client
         )

@@ -46,6 +46,28 @@ struct YouTubeChannelParserTests {
         #expect(page.tabs.first?.params == "P")
     }
 
+    @Test("The avatar isn't mistaken for the banner")
+    func avatarBesideBanner() {
+        let json = channelJSON(#"""
+        {
+          "header": { "pageHeaderRenderer": {
+            "pageTitle": "Modern",
+            "content": { "pageHeaderViewModel": {
+              "banner": { "imageBannerViewModel": { "image": { "sources": [
+                { "url": "banner", "width": 2560, "height": 424 }
+              ] } } },
+              "image": { "decoratedAvatarViewModel": { "avatar": { "avatarViewModel": { "image": { "sources": [
+                { "url": "avatar", "width": 160, "height": 160 }
+              ] } } } } }
+            } }
+          } }
+        }
+        """#)
+        let page = YouTubeChannelParser.channelPage(in: json)
+        #expect(page.channel?.thumbnailURL == "avatar")
+        #expect(page.bannerURL == "banner")
+    }
+
     @Test("pageHeaderRenderer parses title, avatar and metadata")
     func pageHeader() {
         let json = channelJSON(#"""

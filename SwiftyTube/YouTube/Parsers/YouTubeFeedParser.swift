@@ -254,7 +254,11 @@ let viewCount = InnerTubeDecode.runsTextTolerant(renderer["viewCountText"])
             isLive: isLive,
             isShort: rendererKey == "reelItemRenderer" || isShort(renderer),
             notInterested: notInterested(inMenu: renderer["menu"] as? [String: Any]),
-            watchedPercent: watchedPercent(in: renderer)
+            watchedPercent: watchedPercent(in: renderer),
+            dontRecommendChannel: dontRecommendChannel(inMenu: renderer["menu"] as? [String: Any]),
+            scheduledStart: InnerTubeDecode.intFromStringOrInt(
+                InnerTubeDecode.value(at: ["upcomingEventData", "startTime"], in: renderer)
+            ).map { Date(timeIntervalSince1970: TimeInterval($0)) }
         )
     }
 

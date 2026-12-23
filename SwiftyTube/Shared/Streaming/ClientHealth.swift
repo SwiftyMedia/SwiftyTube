@@ -19,6 +19,8 @@ enum UnplayableKind: Equatable {
     case clientRetired
     /// "Sign in to confirm you're not a bot": YouTube distrusts this guest id or network.
     case botCheck
+    /// "The page needs to be reloaded": a passing refusal; the same request usually works moments later
+    case stalePage
     case other
 
     init(reason: String) {
@@ -29,6 +31,8 @@ enum UnplayableKind: Equatable {
             self = .clientRetired
         } else if text.contains("not a bot") {
             self = .botCheck
+        } else if text.contains("page needs to be reloaded") {
+            self = .stalePage
         } else {
             self = .other
         }
@@ -208,7 +212,7 @@ struct ChainProgress {
             rateLimited = true
         case .clientRetired:
             retired.insert(client)
-        case .botCheck, .other:
+        case .botCheck, .stalePage, .other:
             break
         }
     }

@@ -98,18 +98,13 @@ public enum YouTubeChannelParser: Sendable {
         if let sources = InnerTubeDecode.array(at: ["avatar", "avatarViewModel", "image", "sources"], in: dict) {
             return largestURL(sources)
         }
-        for (key, value) in dict {
-            let lowerKey = key.lowercased()
-            if lowerKey.contains("avatar") || lowerKey.contains("channelthumbnail") {
-                if let child = value as? [String: Any], let url = avatarURL(child) {
-                    return url
-                }
-                if let children = value as? [[String: Any]] {
-                    for child in children {
-                        if let url = avatarURL(child) { return url }
-                    }
-                }
-            }
+        // Avatar keys first and never the banner, which has an image too: a dictionary's order changes every launch
+        func rank(_ key: String) -> Int {
+            let key = key.lowercased()
+            return key.contains("avatar") || key.contains("channelthumbnail") ? 0 : 1
+        }
+        let children = dict.filter { !$0.key.lowercased().contains("banner") }
+        for (_, value) in children.sorted(by: { (rank($0.key), $0.key) < (rank($1.key), $1.key) }) {
             if let child = value as? [String: Any], let url = avatarURL(child) {
                 return url
             }

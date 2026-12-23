@@ -16,6 +16,15 @@ public enum StreamError: Error, LocalizedError, Sendable {
     case validationFailed(String)
     case allClientsFailed
 
+    /// Whether asking again in a few seconds may work: not for a private or removed video, or a rate limit, which lasts longer
+    public var isTemporary: Bool {
+        guard case .unplayable(let reason) = self else { return true }
+        switch UnplayableKind(reason: reason) {
+        case .stalePage, .botCheck: return true
+        case .rateLimited, .clientRetired, .other: return false
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .unplayable(let reason):

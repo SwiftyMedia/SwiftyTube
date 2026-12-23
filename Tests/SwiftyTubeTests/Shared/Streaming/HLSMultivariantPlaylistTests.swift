@@ -33,7 +33,7 @@ struct HLSMultivariantPlaylistTests {
     func variants() {
         let variants = HLSMultivariantPlaylist.variants(in: playlist)
         #expect(variants.count == 5)
-        #expect(variants[0] == HLSVariant(bandwidth: 546_239, width: 426, height: 240, uri: "https://m/240.m3u8"))
+        #expect(variants[0] == HLSVariant(bandwidth: 546_239, width: 426, height: 240, codec: .h264, uri: "https://m/240.m3u8"))
         #expect(variants.map(\.height) == [240, 360, 480, 720, 144])
     }
 
@@ -46,6 +46,25 @@ struct HLSMultivariantPlaylistTests {
         // Nothing fits 100p-ish caps: fall back to the smallest variant.
         let large = variants.filter { ($0.height ?? 0) >= 360 }
         #expect(HLSMultivariantPlaylist.variant(for: .p240, in: large)?.height == 360)
+    }
+
+    /// Shape of an ordinary video's playlist: VP9 and HDR copies beside the H.264 ones
+    @Test("VP9 is used only above 1080p, and HDR never")
+    func mixedCodecs() {
+        let variants = HLSMultivariantPlaylist.variants(in: """
+        #EXTM3U
+        #EXT-X-STREAM-INF:BANDWIDTH=6321284,CODECS="avc1.64002A,mp4a.40.2",RESOLUTION=1920x1080,VIDEO-RANGE=SDR
+        a
+        #EXT-X-STREAM-INF:BANDWIDTH=7689974,CODECS="vp09.00.41.08,mp4a.40.2",RESOLUTION=1920x1080,VIDEO-RANGE=SDR
+        b
+        #EXT-X-STREAM-INF:BANDWIDTH=28033687,CODECS="vp09.00.51.08,mp4a.40.2",RESOLUTION=3840x2160,VIDEO-RANGE=SDR
+        c
+        #EXT-X-STREAM-INF:BANDWIDTH=32574395,CODECS="vp09.02.51.10.01.09.16.09.00,mp4a.40.2",RESOLUTION=3840x2160,VIDEO-RANGE=PQ
+        d
+        """)
+        #expect(HLSMultivariantPlaylist.variant(for: .p1080, in: variants, tallCodecs: [.vp9])?.uri == "a")
+        #expect(HLSMultivariantPlaylist.variant(for: .p2160, in: variants, tallCodecs: [.vp9])?.uri == "c")
+        #expect(HLSMultivariantPlaylist.variant(for: .p2160, in: variants)?.uri == "a")
     }
 
     @Test("Audio-only playback takes the rendition the best variant uses, made absolute")

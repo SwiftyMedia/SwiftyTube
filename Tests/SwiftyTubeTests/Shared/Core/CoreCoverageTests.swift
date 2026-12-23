@@ -54,6 +54,11 @@ struct CoreCoverageTests {
         #expect(config.acceptLanguage == "de-DE,de;q=0.9")
     }
 
+    @Test("A region YouTube doesn't serve becomes US", arguments: [("CN", "US"), ("IR", "US"), ("419", "US"), ("HK", "HK"), ("de", "de")])
+    func unservedRegion(region: String, sent: String) {
+        #expect(YouTubeLocale(gl: region, hl: "en").gl == sent)
+    }
+
     @Test("Value types store their fields")
     func values() {
         let locale = YouTubeLocale(gl: "JP", hl: "ja")

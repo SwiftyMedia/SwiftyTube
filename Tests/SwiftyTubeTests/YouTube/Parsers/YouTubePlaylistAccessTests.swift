@@ -63,6 +63,16 @@ struct YouTubePlaylistAccessTests {
         #expect(access == YouTubePlaylistAccess(isEditable: true, canReorder: true, privacy: .unlisted, description: "Gym music"))
     }
 
+    @Test("An empty playlist has no list to say it's yours; its Delete does")
+    func ownedEmpty() {
+        let delete: [String: Any] = ["buttonViewModel": ["onTap": ["innertubeCommand": [
+            "confirmDialogEndpoint": ["deletePlaylistEndpoint": ["playlistId": "PL20"]]
+        ]]]]
+        var json = page(editable: false, words: ["Playlist", "Private", "No videos"], toggle: delete)
+        json["contents"] = nil
+        #expect(YouTubeFeedParser.playlistAccess(in: json) == YouTubePlaylistAccess(isEditable: true, privacy: .private))
+    }
+
     @Test("Someone else's playlist has no privacy, and its Save toggle says whether it's saved")
     func saved() {
         let saved = YouTubeFeedParser.playlistAccess(

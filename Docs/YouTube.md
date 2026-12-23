@@ -393,6 +393,18 @@ if let token = CommentsParser.findInitialCommentsToken(in: json) {
 Everything else (sorting, replies, voting) works as it does under a video; see
 [Usage → Comments](Usage.md#comments).
 
+### Channel uploads without an account
+
+`ChannelUploads` reads the feed a channel gives feed readers: its 15 newest
+uploads with their exact dates. It takes no client and no account, so an app
+can build a subscriptions feed for guests:
+
+```swift
+let uploads = try await ChannelUploads.latest(channelId: "UC…") // [YouTubeUpload], newest first
+// upload.video — no length, and nothing says it's live
+// upload.publishedAt — sort several channels' uploads by it
+```
+
 ### Watch history
 
 Watch history has a typed wrapper (main-YouTube host only — pass a
@@ -402,6 +414,7 @@ Watch history has a typed wrapper (main-YouTube host only — pass a
 let page = try await tube.history()                    // YouTubeHistoryPage
 // page.items — [YouTubeHistoryItem]: .video + .removeToken
 // page.continuation — feed back into history(continuation:)
+let found = try await tube.history(query: "cats")      // the history page's own search
 try await tube.removeFromHistory(item)                  // one row's feedback token
 try await tube.recordWatch(videoId: id)                 // mark watched, no playback
 // recordWatch uses the same client for /player + beacon — pass .web/.webRemix;
@@ -471,6 +484,16 @@ zero-width spaces; `segments(fromJSON3:)` keeps one copy of a cue per start
 time and strips the padding. A signed-in WEB player response's track URLs
 work too.
 
+YouTube can translate any track. `captionLanguages(in:)` lists the languages a
+player response offers, and `translated(to:)` gives a track to fetch like any
+other. It answers 429 when asked too often, so check the status:
+
+```swift
+let languages = YouTubeWatchParser.captionLanguages(in: playerJSON)
+let chinese = track.translated(to: languages.first { $0.code == "zh-Hans" }!)
+// chinese.translatedFrom == "en"
+```
+
 `YouTubeWatchParser.watch(...).transcriptParams` and
 `tube.transcript(params:)` remain available for signed-in callers that can supply a
 PoToken.
@@ -502,7 +525,25 @@ case .hls(let url):
 `request.options.videoQuality` caps both the muxed stream and the video-only
 half of `.split`: the tallest stream at or below the cap (avc1 first at equal
 height), or the smallest stream when every one is taller. `.auto` (the default)
-takes the highest resolution.
+takes the highest resolution. Wide and vertical videos count as the quality
+YouTube calls them: 3840x1600 is 2160p, 1080x1920 is 1080p.
+
+YouTube has no H.264 above 1080p, only VP9 and AV1. For `.p1440` and `.p2160`,
+say which of them your player decodes in hardware; HDR copies are left out:
+
+```swift
+request.options.videoQuality = .p2160
+request.options.tallVideoCodecs = [.vp9] // and .av1 where VTIsHardwareDecodeSupported says so
+let resolved = try await StreamFallback.resolveVideoStream(request, using: tube, providers: providers)
+resolved.tallestResolution // 2160 when the video has it, for a quality menu
+```
+
+On iOS 26.2 and later, VP9 needs
+`VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)` first.
+
+`StreamError.isTemporary` tells a passing refusal ("The page needs to be
+reloaded"), worth asking about again in a few seconds, from a private or
+removed video.
 
 ## Audio tracks
 
@@ -535,7 +576,7 @@ do {
     let resolved = try await StreamFallback.resolveVideoStream(request, using: tube, providers: providers)
     // resolved.stream — .hls(url) while live, else .muxed / .split / .hls
     // resolved.isLive
-    // resolved.hlsVariantBandwidth — live only: the variant matching
+    // resolved.hlsVariantBandwidth — HLS only: the variant matching
     //   request.options.videoQuality, for players that pick by bitrate
     //   (mpv's hls-bitrate); nil for .auto
     // resolved.clientName — the client that worked

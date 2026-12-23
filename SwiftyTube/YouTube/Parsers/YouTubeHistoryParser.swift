@@ -42,6 +42,8 @@ public enum YouTubeHistoryParser: Sendable {
 
     /// The row menu is a `showSheetCommand` whose `listItemViewModel`s carry
     /// commands; match by title so menu reordering doesn't break the lookup.
+    /// In another language the title says nothing, so then it's the only item
+    /// that gives feedback.
     static func removeToken(in lockup: [String: Any]) -> String? {
         let items = InnerTubeDecode.array(
             at: ["metadata", "lockupMetadataViewModel", "menuButton", "buttonViewModel",
@@ -49,16 +51,20 @@ public enum YouTubeHistoryParser: Sendable {
                  "inlineContent", "sheetViewModel", "content", "listViewModel", "listItems"],
             in: lockup
         ) ?? []
+        func token(of item: [String: Any]) -> String? {
+            InnerTubeDecode.string(
+                at: ["listItemViewModel", "rendererContext", "commandContext", "onTap",
+                     "innertubeCommand", "feedbackEndpoint", "feedbackToken"], in: item)
+        }
         for item in items {
             guard let title = InnerTubeDecode.string(
                 at: ["listItemViewModel", "title", "content"], in: item),
                 title.localizedCaseInsensitiveContains("remove"),
                 title.localizedCaseInsensitiveContains("history")
             else { continue }
-            return InnerTubeDecode.string(
-                at: ["listItemViewModel", "rendererContext", "commandContext", "onTap",
-                     "innertubeCommand", "feedbackEndpoint", "feedbackToken"], in: item)
+            return token(of: item)
         }
-        return nil
+        let tokens = items.compactMap(token)
+        return tokens.count == 1 ? tokens[0] : nil
     }
 }

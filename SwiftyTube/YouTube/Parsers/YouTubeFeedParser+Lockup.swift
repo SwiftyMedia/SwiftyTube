@@ -32,20 +32,22 @@ extension YouTubeFeedParser {
             isLive: lockupIsLive(lockup),
             isShort: lockupIsShort(lockup),
             notInterested: notInterested(inLockup: lockup),
-            watchedPercent: watchedPercent(in: lockup)
+            watchedPercent: watchedPercent(in: lockup),
+            dontRecommendChannel: dontRecommendChannel(inLockup: lockup)
         )
     }
 
     static func playlist(fromLockup lockup: [String: Any]) -> YouTubePlaylist? {
         guard let contentId = lockup["contentId"] as? String, !contentId.isEmpty else { return nil }
         let type = lockup["contentType"] as? String ?? ""
-        guard type.contains("PLAYLIST") || type.contains("ALBUM") || type.contains("PODCAST") else { return nil }
+        // A station is one of YouTube Music's own mixes
+        guard ["PLAYLIST", "ALBUM", "PODCAST", "STATION"].contains(where: type.contains) else { return nil }
         let meta = InnerTubeDecode.dict(at: ["metadata", "lockupMetadataViewModel"], in: lockup)
         let info = lockupMetadata(lockup)
         return YouTubePlaylist(
             playlistId: contentId,
             title: lockupTitle(meta) ?? "",
-            thumbnailURL: lockupThumbnail(lockup),
+            thumbnailURL: type.contains("STATION") ? mixCover(lockup) : lockupThumbnail(lockup),
             // Channel-tab lockups carry the count only on the thumbnail
             // badge ("3 videos"); their rows say "View full playlist".
             videoCountText: collectionBadgeText(lockup) ?? info.videoCount ?? info.viewCount,
@@ -247,6 +249,19 @@ extension YouTubeFeedParser {
             return sourceURL(sources)
         }
         return nil
+    }
+
+    /// A mix's largest cover is a 1.6 MB PNG, so this takes the smallest that's still sharp on a tile
+    private static func mixCover(_ lockup: [String: Any]) -> String? {
+        let sources = InnerTubeDecode.array(
+            at: [
+                "contentImage", "collectionThumbnailViewModel", "primaryThumbnail",
+                "thumbnailViewModel", "image", "sources"
+            ], in: lockup
+        ) ?? []
+        let sharp = sources.filter { ($0["width"] as? Int ?? 0) >= 480 }
+        let smallest = sharp.min { ($0["width"] as? Int ?? 0) < ($1["width"] as? Int ?? 0) }
+        return smallest?["url"] as? String ?? lockupThumbnail(lockup)
     }
 
     static func sourceURL(_ sources: [[String: Any]]?) -> String? {

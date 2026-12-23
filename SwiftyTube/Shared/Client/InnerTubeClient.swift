@@ -38,6 +38,8 @@ public actor InnerTubeClient {
     let trustedVideoClients = TrustedClients()
     /// Asks the no-login clients for a session that YouTube refuses them for
     var guestCompanion: InnerTubeClient?
+    /// Made by `guest()`; apart from `guestCompanion`, which also changes where player requests go
+    private var cardGuest: InnerTubeClient?
     private var newGuestsRefusedAt: ContinuousClock.Instant?
     /// Duration lookups (`resolveDuration`) running and waiting; see
     /// `maxDurationFetches`.
@@ -119,8 +121,32 @@ public actor InnerTubeClient {
 
     /// New default locale (and Accept-Language) for future requests.
     public func updateLocale(_ locale: YouTubeLocale) {
+        guard config.defaultLocale != locale else { return }
         config.defaultLocale = locale
         config.acceptLanguage = "en-\(locale.gl),en;q=0.9"
+        forgetGuests()
+    }
+
+    /// Turns YouTube's Restricted Mode on or off for future requests
+    public func updateRestrictedMode(_ isOn: Bool) {
+        guard config.restrictedMode != isOn else { return }
+        config.restrictedMode = isOn
+        forgetGuests()
+    }
+
+    /// They copied the config, so a change to it needs new ones
+    private func forgetGuests() {
+        guestCompanion = nil
+        cardGuest = nil
+    }
+
+    /// Asks without the account, for what YouTube only tells guests; kept for the next time
+    func guest() -> InnerTubeClient {
+        if auth.sapisid == nil { return self }
+        if let guest = guestCompanion ?? cardGuest { return guest }
+        let guest = InnerTubeClient(config: config, auth: .guest, protocolClasses: session.configuration.protocolClasses)
+        cardGuest = guest
+        return guest
     }
 
     // MARK: - Endpoints (raw JSON, app parses)
@@ -531,7 +557,7 @@ public actor InnerTubeClient {
         // DATASYNC_ID is only needed for explicit delegated/channel sessions.
         // Sending it for the normal signed-in account makes WEB browse and
         // account_menu return a generic backend 500.
-        var user: [String: Any] = ["lockedSafetyMode": false]
+        var user: [String: Any] = ["lockedSafetyMode": config.restrictedMode]
         // A brand channel acts through its page id, as youtube.com's delegated sessions do
         if client.loginSupported, let pageId = auth.pageId { user["onBehalfOfUser"] = pageId }
         context["user"] = user

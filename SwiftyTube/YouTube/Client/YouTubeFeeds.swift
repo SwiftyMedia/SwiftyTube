@@ -45,6 +45,14 @@ public enum YouTubeFeeds: Sendable {
         public static let live = "UC4R8DWoMoI7CAwX8_LjQHig"
         /// Top stories and live news.
         public static let news = "UCYfdidRxbB8Qhf0Nx7ioOYw"
+        /// Featured games, trending gaming videos and Shorts.
+        public static let gaming = "UCOpNcN46UbXVtpKMrmU4Abg"
+        /// Playlists and courses from educators.
+        public static let learning = "UCtFRv9O2AHqOZjjynzrv-xg"
+        public static let fashion = "UCrpQ4p1Ql_hG8rKXIKM1MOQ"
+        /// Popular episodes and shows. Answers 400 without `podcastsParams`.
+        public static let podcasts = "FEpodcasts_destination"
+        public static let podcastsParams = "qgcCCAE%3D"
     }
 
     // MARK: - Library playlists
@@ -57,6 +65,11 @@ public enum YouTubeFeeds: Sendable {
     /// Playlist `browseId` (`VL` + id); accepts an already-prefixed id.
     public static func playlistBrowseId(_ playlistId: String) -> String {
         playlistId.hasPrefix("VL") ? playlistId : "VL\(playlistId)"
+    }
+
+    /// The playlist's own id, from either form
+    public static func playlistId(_ browseId: String) -> String {
+        browseId.hasPrefix("VL") ? String(browseId.dropFirst(2)) : browseId
     }
 
     // MARK: - Channel tabs

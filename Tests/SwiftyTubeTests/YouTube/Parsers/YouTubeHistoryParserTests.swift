@@ -18,7 +18,8 @@ struct YouTubeHistoryParserTests {
     private static func lockup(
         videoId: String,
         title: String = "Watched video",
-        removeToken: String? = nil
+        removeToken: String? = nil,
+        removeTitle: String = "Remove from watch history"
     ) -> [String: Any] {
         var menuItems: [[String: Any]] = [
             ["listItemViewModel": ["title": ["content": "Save to Watch later"]]]
@@ -26,7 +27,7 @@ struct YouTubeHistoryParserTests {
         if let removeToken {
             menuItems.append([
                 "listItemViewModel": [
-                    "title": ["content": "Remove from watch history"],
+                    "title": ["content": removeTitle],
                     "rendererContext": ["commandContext": ["onTap": ["innertubeCommand": [
                         "feedbackEndpoint": ["feedbackToken": removeToken]
                     ]]]]
@@ -69,6 +70,14 @@ struct YouTubeHistoryParserTests {
         let page = YouTubeHistoryParser.page(in: json)
         #expect(page.items.first?.video.videoId == "solo")
         #expect(page.items.first?.removeToken == nil)
+    }
+
+    @Test("the token is found in other languages")
+    func translatedMenu() {
+        let json: [String: Any] = [
+            "lockupViewModel": Self.lockup(videoId: "v1", removeToken: "TOK", removeTitle: "从观看记录中移除")
+        ]
+        #expect(YouTubeHistoryParser.page(in: json).items.first?.removeToken == "TOK")
     }
 
     @Test("continuation is lifted for pagination")

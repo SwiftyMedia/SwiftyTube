@@ -24,7 +24,10 @@ public enum YouTubeWatchParser: Sendable {
             details: details(in: json),
             liveChat: LiveChatParser.source(inNext: json),
             chatUnavailableMessage: LiveChatParser.unavailableMessage(inNext: json),
-            commentCountText: commentCountText(in: json)
+            commentCountText: commentCountText(in: json),
+            heatmap: heatmap(in: json),
+            infoCards: infoCards(in: json),
+            reportParams: reportParams(in: json)
         )
     }
 

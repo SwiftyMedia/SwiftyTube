@@ -24,7 +24,7 @@ extension CommentsParser {
     /// The Report menu item is a `showEngagementPanelEndpoint` for the
     /// abuse-report panel (`PAabuse_report`, FLAG icon) whose
     /// `globalConfiguration.params` seeds `get_panel`.
-    private static func reportToken(in items: [[String: Any]]) -> String? {
+    static func reportToken(in items: [[String: Any]]) -> String? {
         for item in items {
             guard let renderer = item["menuServiceItemRenderer"] as? [String: Any]
                     ?? item["menuNavigationItemRenderer"] as? [String: Any],

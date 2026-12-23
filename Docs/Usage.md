@@ -15,6 +15,8 @@ let tube = InnerTubeClient(config: .youtube) // YouTube
 await tube.updateLocale(YouTubeLocale(gl: "DE", hl: "de")) // change region anytime
 ```
 
+YouTube refuses every request that names a region it doesn't serve, such as `CN`, so those become `US`. `YouTubeLocale.regions` lists the ones it serves.
+
 ## Sign-in
 
 ```swift
@@ -550,6 +552,31 @@ started yet, see [YouTube → Live streams](YouTube.md#live-streams).
 
 Report watch progress with the player's `sts`/`lact` tracking URL when the
 surface needs it: `try await tube.registerPlayback(trackingUrl: url, playlistId: pl)`.
+
+## Watch page extras
+
+`YouTubeWatchParser.watch(in:videoId:)` also reads the "most replayed" graph (`heatmap`), the creator's cards
+(`infoCards`) and the video's `reportParams`, which start the same flow as [reporting a comment](#reporting-a-comment).
+
+```swift
+let elements = try await client.endScreen(videoId: id)        // positions are fractions of a 16:9 picture
+let cards = try await client.timedInfoCards(videoId: id)      // signed in, `next` leaves out the times
+let clip = try await client.clip(url: "https://www.youtube.com/clip/…")  // videoId, startSeconds, endSeconds
+
+if let event = try await client.upcomingEvent(videoId: id) {  // nil once it has started
+    try await client.setUpcomingReminder(event, isOn: true)   // "Notify me"; signed in only
+}
+```
+
+Topic pages (Gaming, News, Podcasts…) and their shelves' full lists. Podcasts needs `podcastsParams`:
+
+```swift
+let page = try await client.explorePage(YouTubeBrowseTarget(browseId: YouTubeFeeds.Topic.news))
+page.tabs; page.shelves    // each with videos, playlists, channels or games
+page.list                  // instead of shelves on a plain list; page.continuation has more
+```
+
+Restricted Mode, for every request after it: `await client.updateRestrictedMode(true)`.
 
 ## Volume normalization
 

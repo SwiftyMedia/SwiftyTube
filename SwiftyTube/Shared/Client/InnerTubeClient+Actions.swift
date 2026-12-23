@@ -377,10 +377,11 @@ public extension InnerTubeClient {
         return try await post(endpoint: "browse/edit_playlist", body: body, client: client)
     }
 
-    /// Create a new playlist.
+    /// Create a new playlist. Without `privacy`, YouTube picks who can see it.
     func createPlaylist(
         title: String,
         description: String? = nil,
+        privacy: YouTubePlaylistPrivacy? = nil,
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil
     ) async throws -> [String: Any] {
@@ -389,6 +390,7 @@ public extension InnerTubeClient {
             "title": title
         ]
         if let description { body["description"] = description }
+        if let privacy { body["privacyStatus"] = privacy.rawValue }
         return try await post(endpoint: "playlist/create", body: body, client: client)
     }
 

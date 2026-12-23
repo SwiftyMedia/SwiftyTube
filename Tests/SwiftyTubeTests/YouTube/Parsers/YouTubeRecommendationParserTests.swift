@@ -86,6 +86,7 @@ struct YouTubeRecommendationParserTests {
         let json = jsonObject(#"{ "items": [\#(lockup("v1", menuItems: addToQueueItem + "," + notInterestedItems))] }"#)
         let video = try #require(YouTubeFeedParser.videos(in: json).first)
         #expect(video.notInterested == YouTubeFeedback(token: "ni-token", undoToken: "ni-undo"))
+        #expect(video.dontRecommendChannel == YouTubeFeedback(token: "channel-token"))
     }
 
     @Test("A signed-out lockup has no Not interested")
@@ -93,6 +94,7 @@ struct YouTubeRecommendationParserTests {
         let json = jsonObject(#"{ "items": [\#(lockup("v1", menuItems: addToQueueItem))] }"#)
         let video = try #require(YouTubeFeedParser.videos(in: json).first)
         #expect(video.notInterested == nil)
+        #expect(video.dontRecommendChannel == nil)
     }
 
     @Test("An older video renderer's menu item is found by its icon")

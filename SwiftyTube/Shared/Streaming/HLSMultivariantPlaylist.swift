@@ -12,13 +12,31 @@ public struct HLSVariant: Sendable, Hashable {
     public var bandwidth: Int
     public var width: Int?
     public var height: Int?
+    /// The video codec, when the playlist lists one
+    public var codec: VideoCodec?
+    public var isHDR: Bool
     public var uri: String
 
-    public init(bandwidth: Int, width: Int? = nil, height: Int? = nil, uri: String) {
+    public init(
+        bandwidth: Int,
+        width: Int? = nil,
+        height: Int? = nil,
+        codec: VideoCodec? = nil,
+        isHDR: Bool = false,
+        uri: String
+    ) {
         self.bandwidth = bandwidth
         self.width = width
         self.height = height
+        self.codec = codec
+        self.isHDR = isHDR
         self.uri = uri
+    }
+
+    /// The "p" of the picture, whatever its shape
+    public var resolution: Int? {
+        guard let width, let height else { return height }
+        return VideoQuality.resolution(width: width, height: height)
     }
 }
 
@@ -54,6 +72,8 @@ public enum HLSMultivariantPlaylist {
                     bandwidth: bandwidth,
                     width: size?.count == 2 ? size?[0] : nil,
                     height: size?.count == 2 ? size?[1] : nil,
+                    codec: attrs["CODECS"].flatMap(VideoCodec.init(codecString:)),
+                    isHDR: attrs["VIDEO-RANGE"].map { $0 != "SDR" } ?? false,
                     uri: line
                 ))
             }
@@ -62,16 +82,32 @@ public enum HLSMultivariantPlaylist {
     }
 
     /// The best variant at or below the quality's height; the smallest one
-    /// when none fit; the highest bandwidth for `.auto`.
-    public static func variant(for quality: VideoQuality, in variants: [HLSVariant]) -> HLSVariant? {
+    /// when none fit; the highest bandwidth for `.auto`. Only H.264 ones, and
+    /// above 1080p those in `tallCodecs`, unless there's nothing else.
+    public static func variant(
+        for quality: VideoQuality,
+        in variants: [HLSVariant],
+        tallCodecs: Set<VideoCodec> = []
+    ) -> HLSVariant? {
+        let playable = playable(variants, tallCodecs: tallCodecs)
         guard let maxHeight = quality.height else {
-            return variants.max { $0.bandwidth < $1.bandwidth }
+            return playable.max { $0.bandwidth < $1.bandwidth }
         }
-        let fitting = variants.filter { ($0.height ?? 0) <= maxHeight }
-        if let best = fitting.max(by: { ($0.height ?? 0, $0.bandwidth) < ($1.height ?? 0, $1.bandwidth) }) {
+        let fitting = playable.filter { ($0.resolution ?? 0) <= maxHeight }
+        if let best = fitting.max(by: { ($0.resolution ?? 0, $0.bandwidth) < ($1.resolution ?? 0, $1.bandwidth) }) {
             return best
         }
-        return variants.min { ($0.height ?? 0, $0.bandwidth) < ($1.height ?? 0, $1.bandwidth) }
+        return playable.min { ($0.resolution ?? 0, $0.bandwidth) < ($1.resolution ?? 0, $1.bandwidth) }
+    }
+
+    /// YouTube lists H.264, VP9 and HDR copies side by side
+    static func playable(_ variants: [HLSVariant], tallCodecs: Set<VideoCodec>) -> [HLSVariant] {
+        let kept = variants.filter { variant in
+            guard let codec = variant.codec, codec != .h264 else { return true }
+            return (variant.resolution ?? 0) > FormatSelector.highestH264Resolution
+                && tallCodecs.contains(codec) && !variant.isHDR
+        }
+        return kept.isEmpty ? variants : kept
     }
 
     /// The audio rendition the highest-bandwidth variant uses, with an absolute URI, for audio-only playback

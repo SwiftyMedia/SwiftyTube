@@ -16,6 +16,8 @@ public struct SwiftyTubeConfig: Sendable {
     public var acceptLanguage: String
     /// Sent in each request's context; signed-in WEB browse of a podcast playlist answers 400 without it
     public var timeZone: TimeZone
+    /// YouTube's Restricted Mode, which hides videos that may hold mature content
+    public var restrictedMode = false
 
     public init(
         service: YouTubeService,

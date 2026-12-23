@@ -17,6 +17,8 @@ public struct PlayerResponse: Decodable, Sendable {
     public let captions: Captions?
     public let storyboards: StoryboardSpecs?
     public let playerConfig: PlayerAudioSettings?
+    /// Only the iOS and Android clients get one
+    public let endscreen: PlayerEndscreen?
 
     /// Simplified status check.
     public var isPlayable: Bool {
@@ -155,6 +157,18 @@ public struct LiveStreamability: Decodable, Sendable {
     public struct SlateRenderer: Decodable, Sendable {
         /// Unix seconds, as a string.
         public let scheduledStartTime: String?
+        let actionButtons: [SlateButton]?
+
+        enum CodingKeys: String, CodingKey {
+            case scheduledStartTime, actionButtons
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            scheduledStartTime = try container.decodeIfPresent(String.self, forKey: .scheduledStartTime)
+            // A changed button must not fail the whole `/player` decode
+            actionButtons = try? container.decodeIfPresent([SlateButton].self, forKey: .actionButtons)
+        }
     }
 }
 
@@ -212,6 +226,22 @@ public struct Format: Decodable, Sendable {
             }
         }
         return mimeType
+    }
+
+    /// The "p" of the picture, whatever its shape; nil for audio
+    public var resolution: Int? {
+        guard let width, let height else { return nil }
+        return VideoQuality.resolution(width: width, height: height)
+    }
+
+    /// HDR streams are 10-bit: VP9 profile 2 ("vp9.2", "vp09.02...") or AV1 with depth 10
+    var isHighBitDepth: Bool {
+        let parts = codec.lowercased().split(separator: ".")
+        switch VideoCodec(codecString: codec) {
+        case .vp9: return parts.count > 1 && Int(parts[1]).map { $0 >= 2 } == true
+        case .av1: return parts.count > 3 && Int(parts[3]).map { $0 > 8 } == true
+        case .h264, nil: return false
+        }
     }
 }
 

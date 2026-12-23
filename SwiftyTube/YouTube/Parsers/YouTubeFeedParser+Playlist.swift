@@ -66,3 +66,11 @@ extension YouTubeFeedParser {
         return digits.isEmpty ? nil : Int(digits)
     }
 }
+
+public extension YouTubeFeedParser {
+    /// The playlist's name from its `VL…` browse page, for one opened from a bare link
+    static func playlistTitle(in json: [String: Any]) -> String? {
+        InnerTubeDecode.string(at: ["metadata", "playlistMetadataRenderer", "title"], in: json)
+            ?? InnerTubeDecode.string(at: ["header", "pageHeaderRenderer", "pageTitle"], in: json)
+    }
+}

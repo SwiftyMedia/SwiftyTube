@@ -268,24 +268,52 @@ public enum FormatSelector: Sendable {
         guard let target = preference.height else {
             return formats.max(by: areInIncreasingOrder)
         }
-        let atOrBelow = formats.filter { ($0.height ?? 0) <= target }
+        let atOrBelow = formats.filter { ($0.resolution ?? 0) <= target }
         if atOrBelow.isEmpty {
-            let smallest = formats.compactMap(\.height).min()
-            return formats.filter { $0.height == smallest }.max(by: areInIncreasingOrder)
+            let smallest = formats.compactMap(\.resolution).min()
+            return formats.filter { $0.resolution == smallest }.max(by: areInIncreasingOrder)
         }
         return atOrBelow.max(by: areInIncreasingOrder)
     }
 
     /// Video-only ranking under a height cap: taller first, then H.264
-    /// (avc1), then higher bitrate.
+    /// (avc1), then AV1 (less data than VP9), then higher bitrate.
     static func videoOnlyCappedOrder(_ a: Format, _ b: Format) -> Bool {
-        let aHeight = a.height ?? 0
-        let bHeight = b.height ?? 0
-        if aHeight != bHeight { return aHeight < bHeight }
-        let aH264 = isH264(a)
-        let bH264 = isH264(b)
-        if aH264 != bH264 { return !aH264 }
-        return (a.bitrate ?? 0) < (b.bitrate ?? 0)
+        let rank = { (format: Format) in
+            switch VideoCodec(codecString: format.codec) {
+            case .h264: 2
+            case .av1: 1
+            case .vp9, nil: 0
+            }
+        }
+        return (a.resolution ?? 0, rank(a), a.bitrate ?? 0) < (b.resolution ?? 0, rank(b), b.bitrate ?? 0)
+    }
+
+    /// Where YouTube stops offering H.264
+    static let highestH264Resolution = 1080
+
+    /// The pool with every stream above 1080p in a codec the player decodes, HDR left out
+    private static func withTallStreams(
+        _ pool: [Format],
+        from formats: [Format],
+        in codecs: Set<VideoCodec>
+    ) -> [Format] {
+        guard !codecs.isEmpty else { return pool }
+        let isTall = { (format: Format) in (format.resolution ?? 0) > highestH264Resolution }
+        let tall = formats.filter { format in
+            isTall(format) && !format.isHighBitDepth
+                && VideoCodec(codecString: format.codec).map { $0 == .h264 || codecs.contains($0) } == true
+        }
+        let playable = pool.filter { !isTall($0) } + tall
+        return playable.isEmpty ? pool : playable
+    }
+
+    /// The tallest video-only stream `bestVideoOnlyFormat` would pick with no cap
+    static func tallestResolution(in formats: [Format], tallCodecs: Set<VideoCodec>) -> Int? {
+        let videoOnly = formats.filter { !$0.isAudioOnly && $0.height != nil && $0.audioChannels == nil && $0.url != nil }
+        guard !videoOnly.isEmpty else { return nil }
+        let pool = withTallStreams(h264PreferredPool(videoOnly, kind: "video-only"), from: videoOnly, in: tallCodecs)
+        return pool.compactMap(\.resolution).max()
     }
 
     /// avc1/avc3 codec string.
@@ -299,7 +327,14 @@ public enum FormatSelector: Sendable {
     /// `preference` caps the height: the tallest stream at or below it, or
     /// the smallest stream when every one is taller. At equal height, avc1
     /// wins (hardware decode everywhere), then the higher bitrate.
-    public static func bestVideoOnlyFormat(from formats: [Format], preference: VideoQuality = .auto) -> Format? {
+    ///
+    /// YouTube has no H.264 above 1080p. `tallCodecs` are the others the
+    /// player decodes well (in hardware), which are then used above it.
+    public static func bestVideoOnlyFormat(
+        from formats: [Format],
+        preference: VideoQuality = .auto,
+        tallCodecs: Set<VideoCodec> = []
+    ) -> Format? {
         guard !formats.isEmpty else {
             SwiftyTubeLog.debug("No formats to select from (video-only)")
             return nil
@@ -319,7 +354,11 @@ public enum FormatSelector: Sendable {
 
         SwiftyTubeLog.debug("Selecting from \(videoOnlyFormats.count) video-only formats")
 
-        let pool = h264PreferredPool(videoOnlyFormats, kind: "video-only")
+        let pool = withTallStreams(
+            h264PreferredPool(videoOnlyFormats, kind: "video-only"),
+            from: videoOnlyFormats,
+            in: tallCodecs
+        )
 
         let selected: Format?
         if preference.height == nil {
