@@ -36,7 +36,7 @@ struct YouTubeMusicArtistParserTests {
         }
         """#)
 
-        #expect(YouTubeMusicArtistParser.biography(in: json) == "First paragraph.\nSecond paragraph.")
+        #expect(YouTubeMusicArtistParser.biography(in: .converted(json)) == "First paragraph.\nSecond paragraph.")
     }
 
     @Test("Parses a view-model description and ignores unrelated descriptions")
@@ -54,11 +54,11 @@ struct YouTubeMusicArtistParserTests {
         }
         """#)
 
-        #expect(YouTubeMusicArtistParser.biography(in: json) == "Artist biography")
+        #expect(YouTubeMusicArtistParser.biography(in: .converted(json)) == "Artist biography")
     }
 
     @Test("Returns nil when no description shelf exists")
     func missingDescription() {
-        #expect(YouTubeMusicArtistParser.biography(in: ["header": [:]]) == nil)
+        #expect(YouTubeMusicArtistParser.biography(in: .converted(["header": [:]])) == nil)
     }
 }

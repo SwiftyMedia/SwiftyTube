@@ -16,11 +16,11 @@ public enum RegionalCharts: Sendable {
         country: String,
         using client: InnerTubeClient
     ) async throws -> String {
-        let json = try await client.browse(
+        let page = try await client.browseNode(
             browseId: "FEmusic_charts",
             formData: ["selectedValues": [country]]
         )
-        guard let id = selectTrending(from: playlistEntries(in: json)) else {
+        guard let id = selectTrending(from: playlistEntries(in: page)) else {
             throw InnerTubeError.invalidResponse
         }
         return id
@@ -38,52 +38,20 @@ public enum RegionalCharts: Sendable {
     }
 
     /// `(browseId, title)` of every playlist entry across charts carousels.
-    static func playlistEntries(in json: [String: Any]) -> [(id: String, title: String)] {
-        guard let contents = json["contents"] as? [String: Any],
-              let single = contents["singleColumnBrowseResultsRenderer"] as? [String: Any],
-              let tabs = single["tabs"] as? [[String: Any]],
-              let content = (tabs.first?["tabRenderer"] as? [String: Any])?["content"] as? [String: Any],
-              let sectionList = content["sectionListRenderer"] as? [String: Any],
-              let sections = sectionList["contents"] as? [[String: Any]] else { return [] }
-        var out: [(id: String, title: String)] = []
-        for section in sections {
-            let unwrapped = (section["itemSectionRenderer"] as? [String: Any])
-                .flatMap { ($0["contents"] as? [[String: Any]])?.first }
-                ?? section
-            guard let shelf = unwrapped["musicCarouselShelfRenderer"] as? [String: Any],
-                  let items = shelf["contents"] as? [[String: Any]] else { continue }
-            for item in items {
-                if let renderer = item["musicTwoRowItemRenderer"] as? [String: Any],
-                   let id = playlistId(in: renderer),
-                   let title = InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) {
-                    out.append((id, title))
-                } else if let renderer = item["musicResponsiveListItemRenderer"] as? [String: Any],
-                          let id = playlistId(in: renderer),
-                          let title = firstFlexText(in: renderer) {
-                    out.append((id, title))
-                }
+    static func playlistEntries(in page: JSONNode) -> [(id: String, title: String)] {
+        (BrowseLens.browseSections(page) ?? []).flatMap { section -> [(id: String, title: String)] in
+            let content = section.at("itemSectionRenderer", "contents").elements.first ?? section
+            return content.at("musicCarouselShelfRenderer", "contents").elements.compactMap { item in
+                let card = item["musicTwoRowItemRenderer"], row = item["musicResponsiveListItemRenderer"]
+                if let card, let id = playlistId(in: card), let title = card["title"]?.text { return (id, title) }
+                guard let row, let id = playlistId(in: row), let title = row.flexColumn(0)?.text else { return nil }
+                return (id, title)
             }
         }
-        return out
     }
 
-    private static func playlistId(in renderer: [String: Any]) -> String? {
-        guard let nav = renderer["navigationEndpoint"] as? [String: Any] else { return nil }
-        if let browse = nav["browseEndpoint"] as? [String: Any],
-           let bid = browse["browseId"] as? String, bid.hasPrefix("VL") {
-            return bid
-        }
-        if let watch = nav["watchEndpoint"] as? [String: Any],
-           let pid = watch["playlistId"] as? String, pid.hasPrefix("VL") || pid.hasPrefix("PL") {
-            return pid
-        }
-        return nil
-    }
-
-    private static func firstFlexText(in renderer: [String: Any]) -> String? {
-        guard let flex = renderer["flexColumns"] as? [[String: Any]],
-              let first = flex.first,
-              let col = first["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any] else { return nil }
-        return InnerTubeJSON.runsText(col["text"] as? [String: Any])
+    private static func playlistId(in item: JSONNode) -> String? {
+        if let id = item.browseId, id.hasPrefix("VL") { return id }
+        return YouTubeMusicItemParser.watchPlaylistId(of: item).flatMap { $0.hasPrefix("VL") || $0.hasPrefix("PL") ? $0 : nil }
     }
 }

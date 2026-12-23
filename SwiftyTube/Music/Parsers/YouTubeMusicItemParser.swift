@@ -10,175 +10,139 @@ import Foundation
 /// Parses YouTube Music cards (`musicTwoRowItemRenderer`) and list rows (`musicResponsiveListItemRenderer`) into typed items
 public enum YouTubeMusicItemParser: Sendable {
     /// Cards and song rows of a shelf's `contents`, unknown shapes dropped
-    public static func items(in contents: [[String: Any]]) -> [YouTubeMusicItem] {
-        contents.compactMap { itemDict in
-            if let twoRow = itemDict["musicTwoRowItemRenderer"] as? [String: Any] {
-                return twoRowItem(twoRow)
-            }
-            if let responsiveList = itemDict["musicResponsiveListItemRenderer"] as? [String: Any] {
-                return song(responsiveList).map(YouTubeMusicItem.song)
-            }
-            return nil
+    public static func items(in contents: some Sequence<JSONNode>) -> [YouTubeMusicItem] {
+        contents.compactMap { item in
+            if let card = item["musicTwoRowItemRenderer"] { return twoRowItem(card) }
+            return item["musicResponsiveListItemRenderer"].flatMap(song).map(YouTubeMusicItem.song)
         }
     }
 
     /// A two-row card, typed by its browse page type; watch-only cards are songs
-    public static func twoRowItem(_ renderer: [String: Any]) -> YouTubeMusicItem? {
-        let pageType = pageType(of: renderer)
-        if hasWatchEndpoint(renderer) && pageType == nil {
-            return song(renderer).map(YouTubeMusicItem.song)
-        }
-        switch pageType {
-        case "MUSIC_PAGE_TYPE_ALBUM", "MUSIC_PAGE_TYPE_AUDIOBOOK":
-            return album(renderer).map(YouTubeMusicItem.album)
-        case "MUSIC_PAGE_TYPE_ARTIST":
-            return artist(renderer).map(YouTubeMusicItem.artist)
-        case "MUSIC_PAGE_TYPE_PLAYLIST":
-            return playlist(renderer).map(YouTubeMusicItem.playlist)
-        case "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE":
-            return podcast(renderer).map(YouTubeMusicItem.podcast)
-        case "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE":
-            return episode(renderer).map(YouTubeMusicItem.episode)
-        default:
-            return nil
+    public static func twoRowItem(_ card: JSONNode) -> YouTubeMusicItem? {
+        switch pageType(of: card) {
+        case nil: hasWatchEndpoint(card) ? song(card).map(YouTubeMusicItem.song) : nil
+        case "MUSIC_PAGE_TYPE_ALBUM", "MUSIC_PAGE_TYPE_AUDIOBOOK": album(card).map(YouTubeMusicItem.album)
+        case "MUSIC_PAGE_TYPE_ARTIST": artist(card).map(YouTubeMusicItem.artist)
+        case "MUSIC_PAGE_TYPE_PLAYLIST": playlist(card).map(YouTubeMusicItem.playlist)
+        case "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE": podcast(card).map(YouTubeMusicItem.podcast)
+        case "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE": episode(card).map(YouTubeMusicItem.episode)
+        default: nil
         }
     }
 
     /// A song from a list row or a two-row card; nil without a video id
-    public static func song(_ renderer: [String: Any]) -> YouTubeMusicSong? {
-        guard let videoId = videoId(of: renderer) else { return nil }
-        let duration = DurationFormat.parseRendererDuration(renderer)
-        let playlistId = watchPlaylistId(of: renderer)
-        var song: YouTubeMusicSong
-        if let flexColumns = renderer["flexColumns"] as? [[String: Any]] {
-            song = listSong(renderer, flexColumns: flexColumns, videoId: videoId)
-        } else {
-            song = twoRowSong(renderer, videoId: videoId)
-        }
-        song.duration = duration
-        song.playlistId = playlistId
-        song.setVideoId = setVideoId(in: renderer)
+    public static func song(_ row: JSONNode) -> YouTubeMusicSong? {
+        guard let videoId = videoId(of: row) else { return nil }
+        var song = row["flexColumns"] != nil ? listSong(row, videoId: videoId) : twoRowSong(row, videoId: videoId)
+        song.duration = DurationFormat.parseRendererDuration(row)
+        song.playlistId = watchPlaylistId(of: row)
+        // Its place varies by row shape
+        song.setVideoId = row.firstString("playlistSetVideoId").flatMap { $0.isEmpty ? nil : $0 }
         return song
     }
 
     /// An album card, credits and year from its subtitle; nil without a browse id
-    public static func album(_ renderer: [String: Any]) -> YouTubeMusicAlbum? {
-        guard let browseId = browseId(of: renderer) else { return nil }
-        var runs = InnerTubeDecode.array(at: ["subtitle", "runs"], in: renderer) ?? []
+    public static func album(_ card: JSONNode) -> YouTubeMusicAlbum? {
+        guard let browseId = card.browseId else { return nil }
+        var runs = Array(card.at("subtitle", "runs").elements)
         // Drop a leading release type ("Single", "EP"), which credits no one
-        if let label = (runs.first?["text"] as? String)?.trimmingCharacters(in: .whitespaces).lowercased(),
+        if let label = runs.first?["text"]?.string?.trimmingCharacters(in: .whitespaces).lowercased(),
            releaseTypeLabels.contains(label) {
             runs.removeFirst()
         }
         return YouTubeMusicAlbum(
             browseId: browseId,
-            title: InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) ?? "Unknown",
+            title: card["title"]?.text ?? "Unknown",
             artists: ArtistCredits.parse(runs: runs),
-            year: runs.lazy.compactMap { ($0["text"] as? String).flatMap(bareYear) }.first,
-            thumbnailUrl: twoRowThumbnail(renderer),
-            playlistId: watchPlaylistId(of: renderer),
-            isExplicit: isExplicit(renderer)
+            year: runs.lazy.compactMap { ($0["text"]?.string).flatMap(bareYear) }.first,
+            thumbnailUrl: thumbnail(of: card),
+            playlistId: watchPlaylistId(of: card),
+            isExplicit: isExplicit(card)
         )
     }
 
     /// An artist card; nil without a browse id
-    public static func artist(_ renderer: [String: Any]) -> YouTubeMusicArtist? {
-        guard let browseId = browseId(of: renderer) else { return nil }
-        return YouTubeMusicArtist(
-            browseId: browseId,
-            name: InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) ?? "Unknown",
-            thumbnailUrl: twoRowThumbnail(renderer)
-        )
+    public static func artist(_ card: JSONNode) -> YouTubeMusicArtist? {
+        card.browseId.map {
+            YouTubeMusicArtist(browseId: $0, name: card["title"]?.text ?? "Unknown", thumbnailUrl: thumbnail(of: card))
+        }
     }
 
     /// A playlist card; nil without a browse id
-    public static func playlist(_ renderer: [String: Any]) -> YouTubeMusicPlaylist? {
-        guard let browseId = browseId(of: renderer) else { return nil }
-        return YouTubeMusicPlaylist(
-            browseId: browseId,
-            title: InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) ?? "Unknown",
-            author: InnerTubeJSON.runsTexts(renderer["subtitle"] as? [String: Any]).first,
-            thumbnailUrl: twoRowThumbnail(renderer)
-        )
+    public static func playlist(_ card: JSONNode) -> YouTubeMusicPlaylist? {
+        card.browseId.map {
+            YouTubeMusicPlaylist(
+                browseId: $0,
+                title: card["title"]?.text ?? "Unknown",
+                author: runTexts(card["subtitle"]).first,
+                thumbnailUrl: thumbnail(of: card)
+            )
+        }
     }
 
     /// A podcast show card; nil without a browse id
-    public static func podcast(_ renderer: [String: Any]) -> YouTubeMusicPodcast? {
-        guard let browseId = browseId(of: renderer) else { return nil }
-        return YouTubeMusicPodcast(
-            browseId: browseId,
-            title: InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) ?? "Unknown",
-            thumbnailUrl: twoRowThumbnail(renderer)
-        )
+    public static func podcast(_ card: JSONNode) -> YouTubeMusicPodcast? {
+        card.browseId.map {
+            YouTubeMusicPodcast(browseId: $0, title: card["title"]?.text ?? "Unknown", thumbnailUrl: thumbnail(of: card))
+        }
     }
 
     /// An episode card or list row; nil without a video id
-    public static func episode(_ renderer: [String: Any]) -> YouTubeMusicEpisode? {
-        guard let videoId = videoId(of: renderer) else { return nil }
-        var duration = DurationFormat.parseRendererDuration(renderer)
-        if duration == 0,
-           let progress = renderer["playbackProgress"] as? [String: Any],
-           let progressRenderer = progress["musicPlaybackProgressRenderer"] as? [String: Any],
-           let durationText = InnerTubeJSON.runsText(progressRenderer["durationText"] as? [String: Any]),
-           !durationText.isEmpty {
-            duration = DurationFormat.parseClock(durationText)
-                ?? DurationFormat.parseSpoken(durationText)
-                ?? 0
-        }
-        // Subtitle runs carry "views • date" alongside the duration
+    public static func episode(_ row: JSONNode) -> YouTubeMusicEpisode? {
+        guard let videoId = videoId(of: row) else { return nil }
+        var duration = DurationFormat.parseRendererDuration(row)
+        if duration == 0 { duration = progressDuration(row) }
+        // The byline carries "views • date" alongside the duration
         var publishDate: String?
         var viewsText: String?
-        if let flexColumns = renderer["flexColumns"] as? [[String: Any]] {
-            for run in flexTextRuns(flexColumns, index: 1) {
-                guard let text = run["text"] as? String else { continue }
-                let trimmed = text.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty || trimmed == "•" || trimmed.contains(":") { continue }
-                let lower = trimmed.lowercased()
-                // A spoken length ("1 hr") is never the date; a relative date ("2 hours ago") is
-                if !lower.contains("ago"), let spoken = DurationFormat.parseSpoken(trimmed) {
-                    if duration == 0 { duration = spoken }
-                    continue
-                }
-                if lower.contains("view") || lower.contains("listening") || lower.contains("download") {
-                    viewsText = viewsText ?? trimmed
-                } else if publishDate == nil {
-                    publishDate = trimmed
-                }
+        for run in (row.flexColumn(1)?["runs"]).elements {
+            let text = run["text"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
+            if text.isEmpty || text == "•" || text.contains(":") { continue }
+            let lower = text.lowercased()
+            // A spoken length ("1 hr") is never the date; a relative date ("2 hours ago") is
+            if !lower.contains("ago"), let spoken = DurationFormat.parseSpoken(text) {
+                if duration == 0 { duration = spoken }
+            } else if lower.contains("view") || lower.contains("listening") || lower.contains("download") {
+                viewsText = viewsText ?? text
+            } else {
+                publishDate = publishDate ?? text
             }
         }
-        // List rows carry the title in the first flex column and art in `musicThumbnailRenderer`
-        let flexTitle = (renderer["flexColumns"] as? [[String: Any]]).flatMap { flexText($0, index: 0) }
         return YouTubeMusicEpisode(
             videoId: videoId,
-            title: InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) ?? flexTitle ?? "Unknown",
+            title: row["title"]?.text ?? row.flexColumn(0)?.text ?? "Unknown",
             duration: duration,
-            thumbnailUrl: twoRowThumbnail(renderer) ?? responsiveThumbnail(renderer),
+            thumbnailUrl: thumbnail(of: row),
             publishDate: publishDate,
-            descriptionText: InnerTubeJSON.runsText(renderer["description"] as? [String: Any]),
+            descriptionText: row["description"]?.text,
             viewsText: viewsText
         )
     }
 
-    /// Browse page type of a renderer's own navigation endpoint
-    public static func pageType(of renderer: [String: Any]) -> String? {
-        InnerTubeDecode.string(
-            at: [
-                "navigationEndpoint", "browseEndpoint", "browseEndpointContextSupportedConfigs",
-                "browseEndpointContextMusicConfig", "pageType"
-            ],
-            in: renderer
-        )
+    /// An episode's length from its progress bar, or 0
+    static func progressDuration(_ row: JSONNode) -> Int {
+        guard let text = row.at("playbackProgress", "musicPlaybackProgressRenderer", "durationText")?.text else { return 0 }
+        return DurationFormat.parseClock(text) ?? DurationFormat.parseSpoken(text) ?? 0
     }
 
-    /// True when the renderer's own navigation endpoint is a watch endpoint
-    public static func hasWatchEndpoint(_ renderer: [String: Any]) -> Bool {
-        (renderer["navigationEndpoint"] as? [String: Any])?["watchEndpoint"] != nil
+    /// Browse page type of a row's own navigation endpoint
+    public static func pageType(of row: JSONNode) -> String? {
+        row.at(
+            "navigationEndpoint", "browseEndpoint", "browseEndpointContextSupportedConfigs", "browseEndpointContextMusicConfig", "pageType"
+        )?.string
+    }
+
+    /// True when the row's own navigation endpoint is a watch endpoint
+    public static func hasWatchEndpoint(_ row: JSONNode) -> Bool {
+        row.at("navigationEndpoint", "watchEndpoint") != nil
     }
 
     /// True when `badges` (list rows) or `subtitleBadges` (cards) hold the explicit badge
-    public static func isExplicit(_ renderer: [String: Any]) -> Bool {
-        ["badges", "subtitleBadges"].contains { key in
-            (renderer[key] as? [[String: Any]])?.contains(where: isExplicitBadge) == true
+    public static func isExplicit(_ row: JSONNode) -> Bool {
+        [row["badges"], row["subtitleBadges"]].contains { badges in
+            badges.elements.contains {
+                $0.at("musicInlineBadgeRenderer", "icon", "iconType")?.string == "MUSIC_EXPLICIT_BADGE"
+            }
         }
     }
 }
@@ -186,92 +150,66 @@ public enum YouTubeMusicItemParser: Sendable {
 // MARK: - Songs
 
 extension YouTubeMusicItemParser {
-    /// Song from a list row: artists and album from the subtitle and album columns
-    private static func listSong(_ renderer: [String: Any], flexColumns: [[String: Any]], videoId: String) -> YouTubeMusicSong {
-        let runs = flexTextRuns(flexColumns, index: 1)
-        let segments = splitRunsBySeparator(runs)
+    /// Song from a list row: artists and album from the byline and album columns
+    private static func listSong(_ row: JSONNode, videoId: String) -> YouTubeMusicSong {
+        let runs = Array((row.flexColumn(1)?["runs"]).elements)
         var album: String?
         var albumId: String?
 
         // A dedicated album column links the album page
-        if flexColumns.indices.contains(2),
-           let firstRun = flexTextRuns(flexColumns, index: 2).first,
-           let name = firstRun["text"] as? String,
-           let browseId = InnerTubeDecode.string(at: ["navigationEndpoint", "browseEndpoint", "browseId"], in: firstRun) {
+        if let link = (row.flexColumn(2)?["runs"]).elements.first, let name = link["text"]?.string, let browseId = link.browseId {
             album = name
             albumId = browseId
         }
 
         // "Song • A & B • Album • 3:21": the first group that credits anyone is the artists
         let groups = dotGroups(runs)
-        let creditGroup = groups.firstIndex { !ArtistCredits.parse(runs: $0).isEmpty }
-        let artists = creditGroup.map { ArtistCredits.parse(runs: groups[$0]) } ?? []
+        var artists: [ArtistCredit] = []
+        let creditGroup = groups.firstIndex {
+            artists = ArtistCredits.parse(runs: $0)
+            return !artists.isEmpty
+        }
         if album == nil {
             if let link = runs.first(where: { albumLink(in: $0) != nil }) {
-                album = (link["text"] as? String)?.trimmingCharacters(in: .whitespaces)
+                album = link["text"]?.string?.trimmingCharacters(in: .whitespaces)
                 albumId = albumLink(in: link)
-            } else if let creditGroup, groups.indices.contains(creditGroup + 1),
-                      let name = plainAlbumName(groups[creditGroup + 1]) {
-                album = name
+            } else if let creditGroup, groups.indices.contains(creditGroup + 1) {
+                album = plainAlbumName(groups[creditGroup + 1])
             }
         }
-        let stats = itemStats(from: segments)
+        let stats = itemStats(from: creditSegments(runs))
         return YouTubeMusicSong(
             videoId: videoId,
-            title: flexText(flexColumns, index: 0) ?? "Unknown",
+            title: row.flexColumn(0)?.text ?? "Unknown",
             artists: artists,
             album: album,
             albumId: albumId,
-            thumbnailUrl: responsiveThumbnail(renderer),
-            isExplicit: isExplicit(renderer),
+            thumbnailUrl: thumbnail(of: row),
+            isExplicit: isExplicit(row),
             viewCount: stats.viewCount,
             year: stats.year,
             isVideo: stats.startsWithVideo,
-            musicVideoType: VideoAvailability.rowMusicVideoType(renderer)
+            musicVideoType: VideoAvailability.rowMusicVideoType(row)
         )
     }
 
     /// Song from a two-row card: artists and album from the subtitle runs
-    private static func twoRowSong(_ renderer: [String: Any], videoId: String) -> YouTubeMusicSong {
-        var artists: [ArtistCredit] = []
-        var album: String?
-        var albumId: String?
-        let runs = (renderer["subtitle"] as? [String: Any])?["runs"] as? [[String: Any]]
-        if let runs {
-            for run in runs {
-                guard let text = run["text"] as? String else { continue }
-                let trimmed = text.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty || trimmed == "•" { continue }
-                if let browseId = InnerTubeDecode.string(at: ["navigationEndpoint", "browseEndpoint", "browseId"], in: run),
-                   browseId.hasPrefix("MPREb_") {
-                    album = trimmed
-                    albumId = browseId
-                }
-            }
-            artists = ArtistCredits.parse(runs: runs)
-        }
-        let texts = (runs ?? []).compactMap { ($0["text"] as? String)?.trimmingCharacters(in: .whitespaces) }
-        var segments: [[String]] = [[]]
-        for text in texts {
-            if text == "•" || text == "·" {
-                segments.append([])
-            } else if !text.isEmpty {
-                segments[segments.count - 1].append(text)
-            }
-        }
-        let stats = itemStats(from: segments)
+    private static func twoRowSong(_ card: JSONNode, videoId: String) -> YouTubeMusicSong {
+        let runs = Array(card.at("subtitle", "runs").elements)
+        let album = runs.last { trimmedText($0) != nil && $0.browseId?.hasPrefix("MPREb_") == true }
+        let stats = itemStats(from: dotGroups(runs).map { $0.compactMap(trimmedText) })
         return YouTubeMusicSong(
             videoId: videoId,
-            title: InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) ?? "Unknown",
-            artists: artists,
-            album: album,
-            albumId: albumId,
-            thumbnailUrl: twoRowThumbnail(renderer),
-            isExplicit: isExplicit(renderer),
+            title: card["title"]?.text ?? "Unknown",
+            artists: ArtistCredits.parse(runs: runs),
+            album: album.flatMap(trimmedText),
+            albumId: album?.browseId,
+            thumbnailUrl: thumbnail(of: card),
+            isExplicit: isExplicit(card),
             viewCount: stats.viewCount,
             year: stats.year,
             isVideo: stats.startsWithVideo,
-            musicVideoType: VideoAvailability.rowMusicVideoType(renderer)
+            musicVideoType: VideoAvailability.rowMusicVideoType(card)
         )
     }
 
@@ -305,100 +243,54 @@ extension YouTubeMusicItemParser {
     }
 }
 
-// MARK: - Renderer fields
+// MARK: - Row fields
 
 extension YouTubeMusicItemParser {
     /// Video id from the row itself, its playlist data, title run, play button or navigation endpoint
-    static func videoId(of renderer: [String: Any]) -> String? {
-        if let videoId = renderer["videoId"] as? String { return videoId }
-        if let videoId = InnerTubeDecode.string(at: ["playlistItemData", "videoId"], in: renderer) { return videoId }
-        if let flexColumns = renderer["flexColumns"] as? [[String: Any]],
-           let column = flexColumns.first?["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any],
-           let firstRun = ((column["text"] as? [String: Any])?["runs"] as? [[String: Any]])?.first,
-           let videoId = InnerTubeDecode.string(at: ["navigationEndpoint", "watchEndpoint", "videoId"], in: firstRun) {
-            return videoId
-        }
-        if let videoId = InnerTubeDecode.string(
-            at: [
-                "overlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer",
-                "playNavigationEndpoint", "watchEndpoint", "videoId"
-            ],
-            in: renderer
-        ) {
-            return videoId
-        }
-        return InnerTubeDecode.string(at: ["navigationEndpoint", "watchEndpoint", "videoId"], in: renderer)
+    static func videoId(of row: JSONNode) -> String? {
+        row["videoId"]?.string
+            ?? row.at("playlistItemData", "videoId")?.string
+            ?? (row.flexColumn(0)?["runs"]).elements.first?.at("navigationEndpoint", "watchEndpoint", "videoId")?.string
+            ?? playButtonVideoId(of: row)
+            ?? row.at("navigationEndpoint", "watchEndpoint", "videoId")?.string
     }
 
-    /// Browse id of the renderer's own navigation endpoint
-    static func browseId(of renderer: [String: Any]) -> String? {
-        InnerTubeDecode.string(at: ["navigationEndpoint", "browseEndpoint", "browseId"], in: renderer)
+    static func playButtonVideoId(of row: JSONNode) -> String? {
+        row.at(
+            "overlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer",
+            "playNavigationEndpoint", "watchEndpoint", "videoId"
+        )?.string
     }
 
-    /// Playlist id of the renderer's own watch endpoint
-    static func watchPlaylistId(of renderer: [String: Any]) -> String? {
-        InnerTubeDecode.string(at: ["navigationEndpoint", "watchEndpoint", "playlistId"], in: renderer)
+    /// Playlist id of the row's own watch endpoint
+    static func watchPlaylistId(of row: JSONNode) -> String? {
+        row.at("navigationEndpoint", "watchEndpoint", "playlistId")?.string
     }
 
-    /// `playlistSetVideoId` anywhere in the row, since its place varies by row shape
-    static func setVideoId(in renderer: [String: Any]) -> String? {
-        var stack: [Any] = [renderer]
-        while let node = stack.popLast() {
-            if let dict = node as? [String: Any] {
-                if let setVideoId = dict["playlistSetVideoId"] as? String, !setVideoId.isEmpty {
-                    return setVideoId
-                }
-                stack.append(contentsOf: dict.values)
-            } else if let array = node as? [Any] {
-                stack.append(contentsOf: array)
-            }
-        }
-        return nil
+    /// The largest artwork of a list row or a card
+    static func thumbnail(of row: JSONNode) -> String? {
+        row.at("thumbnailRenderer", "musicThumbnailRenderer")?.thumbnailURL ?? row.thumbnailURL
     }
 
-    static func twoRowThumbnail(_ renderer: [String: Any]) -> String? {
-        if let url = InnerTubeJSON.nestedThumbnailURL(renderer) {
-            return url
-        }
-        let musicThumb = (renderer["thumbnailRenderer"] as? [String: Any])?["musicThumbnailRenderer"] as? [String: Any]
-        return musicThumb.flatMap { InnerTubeJSON.nestedThumbnailURL($0) }
+    /// Run texts that aren't blank or a separator
+    static func runTexts(_ text: JSONNode?) -> [String] {
+        (text?["runs"]).elements.compactMap { $0["text"]?.string }
+            .filter { $0 != " • " && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
-    static func responsiveThumbnail(_ renderer: [String: Any]) -> String? {
-        guard let thumbnail = renderer["thumbnail"] as? [String: Any] else { return nil }
-        if let musicThumb = thumbnail["musicThumbnailRenderer"] as? [String: Any],
-           let url = InnerTubeJSON.nestedThumbnailURL(musicThumb) {
-            return url
-        }
-        return InnerTubeJSON.lastThumbnailURL(thumbnail["thumbnails"] as? [[String: Any]])
-    }
-
-    /// Whole text of a flex column, every run joined
-    static func flexText(_ flexColumns: [[String: Any]], index: Int) -> String? {
-        InnerTubeJSON.runsText(flexColumnText(flexColumns, index: index))
-    }
-
-    /// Runs of a flex column, empty when absent
-    static func flexTextRuns(_ flexColumns: [[String: Any]], index: Int) -> [[String: Any]] {
-        (flexColumnText(flexColumns, index: index)?["runs"] as? [[String: Any]]) ?? []
-    }
-
-    private static func flexColumnText(_ flexColumns: [[String: Any]], index: Int) -> [String: Any]? {
-        guard flexColumns.indices.contains(index) else { return nil }
-        let column = flexColumns[index]
-        let renderer = (column["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any])
-            ?? (column["musicResponsiveListItemColumnRenderer"] as? [String: Any])
-        return renderer?["text"] as? [String: Any]
+    private static func trimmedText(_ run: JSONNode) -> String? {
+        let text = run["text"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
+        return text.isEmpty || text == "•" || text == "·" ? nil : text
     }
 
     /// Runs between "•" separators, blank runs dropped
-    static func dotGroups(_ runs: [[String: Any]]) -> [[[String: Any]]] {
-        var groups: [[[String: Any]]] = [[]]
+    static func dotGroups(_ runs: [JSONNode]) -> [[JSONNode]] {
+        var groups: [[JSONNode]] = [[]]
         for run in runs {
-            let trimmed = ((run["text"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
-            if trimmed == "•" || trimmed == "·" {
+            let text = run["text"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
+            if text == "•" || text == "·" {
                 groups.append([])
-            } else if !trimmed.isEmpty {
+            } else if !text.isEmpty {
                 groups[groups.count - 1].append(run)
             }
         }
@@ -406,47 +298,21 @@ extension YouTubeMusicItemParser {
     }
 
     /// The album browse id a run links to, if it links an album
-    private static func albumLink(in run: [String: Any]) -> String? {
-        guard let browseId = InnerTubeDecode.string(at: ["navigationEndpoint", "browseEndpoint", "browseId"], in: run) else { return nil }
-        let pageType = InnerTubeDecode.string(
-            at: ["navigationEndpoint", "browseEndpoint", "browseEndpointContextSupportedConfigs", "browseEndpointContextMusicConfig", "pageType"],
-            in: run
-        )
-        return browseId.hasPrefix("MPREb_") || pageType == "MUSIC_PAGE_TYPE_ALBUM" ? browseId : nil
+    private static func albumLink(in run: JSONNode) -> String? {
+        run.browseId.flatMap { $0.hasPrefix("MPREb_") || pageType(of: run) == "MUSIC_PAGE_TYPE_ALBUM" ? $0 : nil }
     }
 
     /// An unlinked album name: one plain run that isn't a count, year or length
-    private static func plainAlbumName(_ group: [[String: Any]]) -> String? {
-        guard group.count == 1, group[0]["navigationEndpoint"] == nil,
-              let text = (group[0]["text"] as? String)?.trimmingCharacters(in: .whitespaces),
+    private static func plainAlbumName(_ group: [JSONNode]) -> String? {
+        guard group.count == 1, group[0]["navigationEndpoint"] == nil, let text = trimmedText(group[0]),
               ArtistCredits.isArtistName(text), DurationFormat.parseSpoken(text) == nil else { return nil }
         return text
     }
 
     /// Trimmed run texts grouped between credit separators
-    static func splitRunsBySeparator(_ runs: [[String: Any]]) -> [[String]] {
+    private static func creditSegments(_ runs: [JSONNode]) -> [[String]] {
         let separators: Set<String> = ["•", "·", ",", "&", "and", "feat.", "ft.", "featuring"]
-        var segments: [[String]] = []
-        var current: [String] = []
-        for run in runs {
-            guard let text = run["text"] as? String else { continue }
-            let trimmed = text.trimmingCharacters(in: .whitespaces)
-            if separators.contains(trimmed.lowercased()) {
-                if !current.isEmpty {
-                    segments.append(current)
-                    current = []
-                }
-            } else if !trimmed.isEmpty {
-                current.append(trimmed)
-            }
-        }
-        if !current.isEmpty {
-            segments.append(current)
-        }
-        return segments
-    }
-
-    private static func isExplicitBadge(_ badge: [String: Any]) -> Bool {
-        InnerTubeDecode.string(at: ["musicInlineBadgeRenderer", "icon", "iconType"], in: badge) == "MUSIC_EXPLICIT_BADGE"
+        let texts = runs.compactMap { $0["text"]?.string?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return texts.split { separators.contains($0.lowercased()) }.map(Array.init)
     }
 }

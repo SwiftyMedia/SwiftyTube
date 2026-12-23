@@ -36,7 +36,7 @@ struct AccountMenuTests {
                 ]]
             ]
         ]
-        let identity = BrowseLens.signedInAccount(json)
+        let identity = BrowseLens.signedInAccount(.converted(json))
         #expect(identity?.name == "Test User")
         #expect(identity?.email == "t@example.com")
         #expect(identity?.hasPhoto == true)
@@ -53,13 +53,13 @@ struct AccountMenuTests {
                 ]]
             ]
         ]
-        #expect(BrowseLens.signedInAccount(json)?.name == "YTM User")
+        #expect(BrowseLens.signedInAccount(.converted(json))?.name == "YTM User")
     }
 
     @Test("Legacy top-level musicAccountHeaderRenderer verifies signed in")
     func legacyHeader() {
         let json: [String: Any] = ["header": ["musicAccountHeaderRenderer": runsHeader("Legacy User")]]
-        #expect(BrowseLens.signedInAccount(json)?.name == "Legacy User")
+        #expect(BrowseLens.signedInAccount(.converted(json))?.name == "Legacy User")
     }
 
     @Test("simpleText fields resolve too")
@@ -70,7 +70,7 @@ struct AccountMenuTests {
                 "email": ["simpleText": "s@example.com"]
             ]]
         ]
-        let identity = BrowseLens.signedInAccount(json)
+        let identity = BrowseLens.signedInAccount(.converted(json))
         #expect(identity?.name == "Simple User")
         #expect(identity?.email == "s@example.com")
     }
@@ -90,7 +90,7 @@ struct AccountMenuTests {
                 ]]
             ]
         ]
-        #expect(BrowseLens.signedInAccount(json) == nil)
+        #expect(BrowseLens.signedInAccount(.converted(json)) == nil)
     }
 
     // MARK: - Real server guest shape
@@ -140,12 +140,12 @@ struct AccountMenuTests {
 
     @Test("Real guest menu (200 OK, link-only items, no header) verifies not signed in")
     func realGuestMenuHasNoAccount() {
-        #expect(BrowseLens.signedInAccount(realGuestMenuJSON()) == nil)
+        #expect(BrowseLens.signedInAccount(.converted(realGuestMenuJSON())) == nil)
     }
 
     @Test("extractAccountInfo falls back to Guest for the real menu shape")
     func extractAccountInfoGuestShape() {
-        let info = InnerTubeClient.extractAccountInfo(from: realGuestMenuJSON())
+        let info = InnerTubeClient.extractAccountInfo(from: .converted(realGuestMenuJSON()))
         #expect(info.name == "Guest")
         #expect(info.thumbnailUrl == nil)
     }
@@ -172,7 +172,7 @@ struct AccountMenuTests {
                 ]]
             ]
         ]
-        let info = InnerTubeClient.extractAccountInfo(from: json)
+        let info = InnerTubeClient.extractAccountInfo(from: .converted(json))
         #expect(info.name == "Real User")
         #expect(info.email == "r@example.com")
         #expect(info.channelHandle == "@realuser")
@@ -196,7 +196,7 @@ struct AccountMenuTests {
                 ]]
             ]
         ]
-        let info = InnerTubeClient.extractAccountInfo(from: json)
+        let info = InnerTubeClient.extractAccountInfo(from: .converted(json))
         #expect(info.channelId == "UCurlid1234567890abcdefg")
     }
 }

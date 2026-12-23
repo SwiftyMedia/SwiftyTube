@@ -43,75 +43,57 @@ public struct YouTubeMusicLyrics: Sendable, Hashable {
 public extension InnerTubeClient {
     /// The song's lyrics, timed when YouTube Music has timing; nil when the song has none
     func youTubeMusicLyrics(videoId: String) async throws -> YouTubeMusicLyrics? {
-        let watch = try await next(videoId: videoId, client: .webRemix)
+        let watch = try await nextNode(videoId: videoId, client: .webRemix)
         guard let browseId = YouTubeMusicLyricsParser.lyricsBrowseId(in: watch) else { return nil }
         // The iOS page also has the lines when it has no timing; the web page is the fallback if it's refused
-        if let page = try? await browse(browseId: browseId, client: .iOSMusic),
+        if let page = try? await browseNode(browseId: browseId, client: .iOSMusic),
            let lyrics = YouTubeMusicLyricsParser.appLyrics(in: page) {
             return lyrics
         }
-        return YouTubeMusicLyricsParser.plainLyrics(in: try await browse(browseId: browseId, client: .webRemix))
+        return YouTubeMusicLyricsParser.plainLyrics(in: try await browseNode(browseId: browseId, client: .webRemix))
     }
 }
 
 /// Reads the Lyrics tab of a `/next` response and the lyrics pages it leads to
 public enum YouTubeMusicLyricsParser: Sendable {
     /// The `MPLY…` browse id; songs without lyrics have the tab but marked unselectable
-    public static func lyricsBrowseId(in next: [String: Any]) -> String? {
-        objects(named: "tabRenderer", in: next).lazy.compactMap { tab -> String? in
-            guard tab["unselectable"] as? Bool != true,
-                  let browseId = InnerTubeDecode.string(at: ["endpoint", "browseEndpoint", "browseId"], in: tab),
-                  browseId.hasPrefix("MPLY") else { return nil }
-            return browseId
-        }.first
+    public static func lyricsBrowseId(in watch: JSONNode) -> String? {
+        func browseId(_ tab: JSONNode) -> String? { tab.at("endpoint", "browseEndpoint", "browseId")?.string }
+        return watch.first("tabRenderer") {
+            $0["unselectable"]?.bool != true && browseId($0)?.hasPrefix("MPLY") == true
+        }.flatMap(browseId)
     }
 
     /// Plain lyrics from the web page's description shelf
-    public static func plainLyrics(in page: [String: Any]) -> YouTubeMusicLyrics? {
-        guard let shelf = objects(named: "musicDescriptionShelfRenderer", in: page).first,
-              let text = InnerTubeJSON.runsText(shelf["description"] as? [String: Any]), !text.isEmpty else { return nil }
-        return YouTubeMusicLyrics(text: text, lines: [], source: InnerTubeJSON.runsText(shelf["footer"] as? [String: Any]))
+    public static func plainLyrics(in page: JSONNode) -> YouTubeMusicLyrics? {
+        guard let shelf = page.first("musicDescriptionShelfRenderer"), let text = shelf["description"]?.text else { return nil }
+        return YouTubeMusicLyrics(text: text, lines: [], source: shelf["footer"]?.text)
     }
 
     /// Lyrics from the iOS app's `timedLyricsModel`: its timed lines, or plain text when no line has timing
-    public static func appLyrics(in page: [String: Any]) -> YouTubeMusicLyrics? {
-        guard let model = objects(named: "timedLyricsModel", in: page).first,
-              let data = model["lyricsData"] as? [String: Any] else { return nil }
-        let entries = data["timedLyricsData"] as? [[String: Any]] ?? []
-        let source = data["sourceMessage"] as? String
-        let lines = entries.compactMap { line -> YouTubeMusicLyrics.Line? in
-            guard let text = line["lyricLine"] as? String,
-                  let cue = line["cueRange"] as? [String: Any],
-                  let start = milliseconds(cue["startTimeMilliseconds"]),
-                  let end = milliseconds(cue["endTimeMilliseconds"]) else { return nil }
-            return YouTubeMusicLyrics.Line(text: text, start: start, end: end)
+    public static func appLyrics(in page: JSONNode) -> YouTubeMusicLyrics? {
+        guard let data = page.first("timedLyricsModel")?["lyricsData"] else { return nil }
+        let source = data["sourceMessage"]?.string
+        var texts: [String] = []
+        var lines: [YouTubeMusicLyrics.Line] = []
+        for entry in data["timedLyricsData"].elements {
+            guard let text = entry["lyricLine"]?.string else { continue }
+            texts.append(text)
+            if let start = seconds(entry.at("cueRange", "startTimeMilliseconds")),
+               let end = seconds(entry.at("cueRange", "endTimeMilliseconds")) {
+                lines.append(YouTubeMusicLyrics.Line(text: text, start: start, end: end))
+            }
         }
         if !lines.isEmpty {
             return YouTubeMusicLyrics(text: lines.map(\.text).joined(separator: "\n"), lines: lines, source: source)
         }
         // Guests get `staticLayout` pages: the same lines with no cues
-        let text = entries.compactMap { $0["lyricLine"] as? String }.joined(separator: "\n")
+        let text = texts.joined(separator: "\n")
         return text.isEmpty ? nil : YouTubeMusicLyrics(text: text, lines: [], source: source)
     }
 
     /// Milliseconds sent as a string or a number, in seconds
-    private static func milliseconds(_ value: Any?) -> TimeInterval? {
-        let millis = (value as? String).flatMap(Double.init) ?? (value as? NSNumber)?.doubleValue
-        return millis.map { $0 / 1000 }
-    }
-
-    /// Every object stored under `key` anywhere in the tree
-    private static func objects(named key: String, in value: Any) -> [[String: Any]] {
-        var found: [[String: Any]] = []
-        var stack: [Any] = [value]
-        while let next = stack.popLast() {
-            if let dict = next as? [String: Any] {
-                if let match = dict[key] as? [String: Any] { found.append(match) }
-                stack.append(contentsOf: dict.values)
-            } else if let array = next as? [Any] {
-                stack.append(contentsOf: array)
-            }
-        }
-        return found
+    private static func seconds(_ milliseconds: JSONNode?) -> TimeInterval? {
+        (milliseconds?.double ?? milliseconds?.string.flatMap(Double.init)).map { $0 / 1000 }
     }
 }

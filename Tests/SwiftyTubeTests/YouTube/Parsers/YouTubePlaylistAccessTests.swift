@@ -58,7 +58,7 @@ struct YouTubePlaylistAccessTests {
     @Test("Your own playlist is editable, with its privacy and description")
     func owned() {
         let access = YouTubeFeedParser.playlistAccess(
-            in: page(editable: true, words: ["Playlist", "Unlisted", "7 videos"], description: "Gym music")
+            in: .converted(page(editable: true, words: ["Playlist", "Unlisted", "7 videos"], description: "Gym music"))
         )
         #expect(access == YouTubePlaylistAccess(isEditable: true, canReorder: true, privacy: .unlisted, description: "Gym music"))
     }
@@ -70,20 +70,20 @@ struct YouTubePlaylistAccessTests {
         ]]]]
         var json = page(editable: false, words: ["Playlist", "Private", "No videos"], toggle: delete)
         json["contents"] = nil
-        #expect(YouTubeFeedParser.playlistAccess(in: json) == YouTubePlaylistAccess(isEditable: true, privacy: .private))
+        #expect(YouTubeFeedParser.playlistAccess(in: .converted(json)) == YouTubePlaylistAccess(isEditable: true, privacy: .private))
     }
 
     @Test("Someone else's playlist has no privacy, and its Save toggle says whether it's saved")
     func saved() {
         let saved = YouTubeFeedParser.playlistAccess(
-            in: page(editable: false, words: ["Playlist", "28 videos"], toggle: saveToggle(isToggled: true))
+            in: .converted(page(editable: false, words: ["Playlist", "28 videos"], toggle: saveToggle(isToggled: true)))
         )
         #expect(!saved.isEditable)
         #expect(saved.privacy == nil)
         #expect(saved.isSaved == true)
 
         let notSaved = YouTubeFeedParser.playlistAccess(
-            in: page(editable: false, words: ["Public"], toggle: saveToggle(isToggled: false))
+            in: .converted(page(editable: false, words: ["Public"], toggle: saveToggle(isToggled: false)))
         )
         #expect(notSaved.isSaved == false)
         #expect(notSaved.privacy == nil)
@@ -91,12 +91,12 @@ struct YouTubePlaylistAccessTests {
 
     @Test("Without a Save toggle, saved is unknown")
     func noToggle() {
-        #expect(YouTubeFeedParser.playlistAccess(in: page(editable: true, words: ["Private"])).isSaved == nil)
-        #expect(YouTubeFeedParser.playlistAccess(in: [:]) == YouTubePlaylistAccess())
+        #expect(YouTubeFeedParser.playlistAccess(in: .converted(page(editable: true, words: ["Private"]))).isSaved == nil)
+        #expect(YouTubeFeedParser.playlistAccess(in: .empty) == YouTubePlaylistAccess())
     }
 
     @Test("Each entry's setVideoId, by video")
     func entries() {
-        #expect(YouTubeFeedParser.setVideoIds(in: page(editable: true, words: [])) == ["aaaaaaaaaaa": "S1", "bbbbbbbbbbb": "S2"])
+        #expect(YouTubeFeedParser.setVideoIds(in: .converted(page(editable: true, words: []))) == ["aaaaaaaaaaa": "S1", "bbbbbbbbbbb": "S2"])
     }
 }

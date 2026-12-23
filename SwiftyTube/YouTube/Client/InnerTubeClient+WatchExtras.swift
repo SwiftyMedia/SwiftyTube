@@ -18,7 +18,7 @@ public extension InnerTubeClient {
 
     /// A video's cards with the times they're announced at, which YouTube only gives to guests
     func timedInfoCards(videoId: String) async throws -> [YouTubeInfoCard] {
-        YouTubeWatchParser.infoCards(in: try await guest().next(videoId: videoId, client: .web))
+        YouTubeWatchParser.infoCards(in: try await guest().nextNode(videoId: videoId, client: .web))
     }
 
     /// When an upcoming stream or premiere starts and its "Notify me" button; nil once it has started
@@ -50,6 +50,6 @@ public extension InnerTubeClient {
 
     /// The video and times behind a youtube.com/clip link; nil when it isn't one or was deleted
     func clip(url: String) async throws -> YouTubeClip? {
-        YouTubeWatchParser.clip(inResolved: try await resolveURL(url))
+        YouTubeWatchParser.clip(inResolved: try await resolveURLNode(url))
     }
 }

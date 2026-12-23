@@ -7,579 +7,237 @@
 
 import Foundation
 
+/// Parses the rows and cards of library pages into the shapes the library sync stores
 public enum LibraryBrowseParser: Sendable {
-    // Navigates through the nested JSON to find the musicResponsiveListItemRenderer items.
-    // Handles both first-page (sectionListRenderer) and continuation structures.
-    public static func extractItems(from json: [String: Any]) -> [[String: Any]]? {
-        // Helper: try to get items from a content section, unwrapping itemSectionRenderer
-        // Helper: extract items from any renderer dict
-        func extractItemsFromRenderer(_ rendererVal: Any) -> [[String: Any]]? {
-            if let dict = rendererVal as? [String: Any] {
-                if let items = dict["contents"] as? [[String: Any]] { return items }
-                if let items = dict["items"] as? [[String: Any]] { return items }
-            }
-            // Try as NSDictionary (some JSON values come as NSDictionary subclasses)
-            if let nsDict = rendererVal as? NSDictionary as? [String: Any] {
-                if let items = nsDict["contents"] as? [[String: Any]] { return items }
-                if let items = nsDict["items"] as? [[String: Any]] { return items }
-            }
-            return nil
-        }
+    private static let shelfNames: [StaticString] = ["musicShelfRenderer", "gridRenderer", "musicPlaylistShelfRenderer"]
+    private static let continuationNames: [StaticString] = [
+        "musicShelfContinuation", "gridContinuation", "musicPlaylistShelfContinuation"
+    ]
 
-        func itemsFrom(_ section: [String: Any]) -> [[String: Any]]? {
-            // Try itemSectionRenderer wrapper first (most common in library pages)
-            if let itemSection = section["itemSectionRenderer"] as? [String: Any],
-               let itemContents = itemSection["contents"] as? [[String: Any]],
-               let first = itemContents.first {
-                return itemsFromContent(first)
-            }
-            return itemsFromContent(section)
-        }
-
-        // Helper: extract items from a content dict that may be musicShelfRenderer, gridRenderer, or musicPlaylistShelfRenderer
-        func itemsFromContent(_ content: [String: Any]) -> [[String: Any]]? {
-            for key in ["musicShelfRenderer", "gridRenderer", "musicPlaylistShelfRenderer"] {
-                if let val = content[key], let items = extractItemsFromRenderer(val) { return items }
-            }
-            return nil
-        }
-
-        // Try singleColumnBrowseResultsRenderer path
-        if let firstSection = BrowseLens.firstBrowseSection(json),
-           let items = itemsFrom(firstSection) {
-            return items
-        }
-        // Try twoColumnBrowseResultsRenderer path (VLSE, VL* playlists)
-        if let contents = json["contents"] as? [String: Any] {
-            if let twoColumn = contents["twoColumnBrowseResultsRenderer"] as? [String: Any] {
-                if let secondary = twoColumn["secondaryContents"] as? [String: Any] {
-                    if let sectionList = secondary["sectionListRenderer"] as? [String: Any] {
-                        if let sections = sectionList["contents"] as? [[String: Any]],
-                           let firstSection = sections.first,
-                           let items = itemsFrom(firstSection) {
-                            return items
-                        }
-                    }
-                }
+    /// The rows of the page's first shelf or of a continuation; nil when it has neither
+    public static func extractItems(from page: JSONNode) -> [JSONNode]? {
+        for sections in sectionLists(in: page) {
+            guard let section = sections.first else { continue }
+            let content = section.at("itemSectionRenderer", "contents").elements.first ?? section
+            for name in shelfNames {
+                if let items = content[name].flatMap(items) { return items }
             }
         }
-
-        // Try flat contents structure (FEmusic_library_privately_owned_*)
-        if let rawContents = json["contents"] {
-            if let contentsArray = rawContents as? [[String: Any]],
-               let first = contentsArray.first,
-               let items = itemsFrom(first) { return items }
-        }
-
-        // Try continuationContents paths
-        if let continuationContents = json["continuationContents"] as? [String: Any] {
-            if let shelfCont = continuationContents["musicShelfContinuation"] as? [String: Any],
-               let items = shelfCont["contents"] as? [[String: Any]] {
-                return items
-            }
-            if let gridCont = continuationContents["gridContinuation"] as? [String: Any],
-               let items = gridCont["items"] as? [[String: Any]] {
-                return items
-            }
-            if let playlistCont = continuationContents["musicPlaylistShelfContinuation"] as? [String: Any],
-               let items = playlistCont["contents"] as? [[String: Any]] {
-                return items
-            }
-        }
-        return nil
+        let next = page["continuationContents"]
+        return continuationNames.lazy.compactMap { next?[$0].flatMap(items) }.first
     }
 
-    public static func extractContinuationToken(from json: [String: Any]) -> String? {
-        // Helper: unwrap itemSectionRenderer to get the actual renderer
-        func unwrapSection(_ section: [String: Any]) -> [String: Any] {
-            if let itemSection = section["itemSectionRenderer"] as? [String: Any],
-               let contents = itemSection["contents"] as? [[String: Any]],
-               let first = contents.first,
-               let shelf = first["musicShelfRenderer"] as? [String: Any] { return shelf }
-            if let itemSection = section["itemSectionRenderer"] as? [String: Any],
-               let contents = itemSection["contents"] as? [[String: Any]],
-               let first = contents.first,
-               let grid = first["gridRenderer"] as? [String: Any] { return grid }
-            if let itemSection = section["itemSectionRenderer"] as? [String: Any],
-               let contents = itemSection["contents"] as? [[String: Any]],
-               let first = contents.first,
-               let playlistShelf = first["musicPlaylistShelfRenderer"] as? [String: Any] { return playlistShelf }
-            return section
+    public static func extractContinuationToken(from page: JSONNode) -> String? {
+        for section in sectionLists(in: page).joined() {
+            let content = section.at("itemSectionRenderer", "contents").elements.first
+            let shelf = shelfNames.lazy.compactMap { content?[$0] }.first ?? section
+            if let token = shelf.nextContinuation { return token }
         }
+        let next = page["continuationContents"]
+        return continuationNames.lazy.compactMap { next?[$0]?.nextContinuation }.first
+    }
 
-        // Try singleColumn path
-        if let sections = BrowseLens.browseSections(json) {
-            for section in sections {
-                let unwrapped = unwrapSection(section)
-                if let token = InnerTubeDecode.continuationToken(in: unwrapped) { return token }
-            }
-        }
+    /// Where library pages keep their sections: the first tab, a playlist's second column, or right under `contents`
+    private static func sectionLists(in page: JSONNode) -> [[JSONNode]] {
+        [BrowseLens.browseSections(page) ?? [], BrowseLens.secondarySections(page), Array(page["contents"].elements)]
+    }
 
-        // Try twoColumn path
-        if let contents = json["contents"] as? [String: Any],
-           let twoColumn = contents["twoColumnBrowseResultsRenderer"] as? [String: Any],
-           let secondary = twoColumn["secondaryContents"] as? [String: Any],
-           let sectionList = secondary["sectionListRenderer"] as? [String: Any],
-           let sections = sectionList["contents"] as? [[String: Any]] {
-            for section in sections {
-                let unwrapped = unwrapSection(section)
-                if let token = InnerTubeDecode.continuationToken(in: unwrapped) { return token }
-            }
-        }
-
-        // Try flat contents (privately owned)
-        if let contentsArray = json["contents"] as? [[String: Any]] {
-            for section in contentsArray {
-                let unwrapped = unwrapSection(section)
-                if let token = InnerTubeDecode.continuationToken(in: unwrapped) { return token }
-            }
-        }
-
-        // Try continuationContents paths
-        if let continuationContents = json["continuationContents"] as? [String: Any] {
-            if let shelfCont = continuationContents["musicShelfContinuation"] as? [String: Any],
-               let token = InnerTubeDecode.continuationToken(in: shelfCont) { return token }
-            if let gridCont = continuationContents["gridContinuation"] as? [String: Any],
-               let token = InnerTubeDecode.continuationToken(in: gridCont) { return token }
-            if let playlistCont = continuationContents["musicPlaylistShelfContinuation"] as? [String: Any],
-               let token = InnerTubeDecode.continuationToken(in: playlistCont) { return token }
-        }
-
-        return nil
+    private static func items(of shelf: JSONNode) -> [JSONNode]? {
+        (shelf["contents"] ?? shelf["items"]).map { Array($0.elements) }
     }
 }
 
-// MARK: Renderer extraction
+// MARK: - Row fields
 
 extension LibraryBrowseParser {
-    /// Strips YTMusic's crop parameter (`-c`) from thumbnail URLs so the full
-    /// uncropped image is returned instead of a square-cropped version.
-    private static func uncroppedURL(_ url: String) -> String {
-        url.replacingOccurrences(of: "(?<=[sh]\\d+)-c", with: "", options: .regularExpression)
+    private static func firstRun(_ text: JSONNode?) -> String? {
+        (text?["runs"]).elements.first?["text"]?.string
     }
 
-    private static func responsiveListItem(_ item: [String: Any]) -> [String: Any]? {
-        item["musicResponsiveListItemRenderer"] as? [String: Any]
+    private static func runs(_ text: JSONNode?) -> [String] {
+        (text?["runs"]).elements.compactMap { $0["text"]?.string }
     }
 
-    private static func flexText(_ item: [String: Any], index: Int) -> String? {
-        guard let flexColumns = item["flexColumns"] as? [[String: Any]],
-              index < flexColumns.count else { return nil }
-        let column = flexColumns[index]
-        let flexRenderer = column["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any]
-        ?? column["musicResponsiveListItemColumnRenderer"] as? [String: Any]
-        guard let runs = flexRenderer?["text"] as? [String: Any],
-              let runsArray = runs["runs"] as? [[String: Any]],
-              let firstRun = runsArray.first,
-              let text = firstRun["text"] as? String else { return nil }
-        return text
+    /// The page a card opens, else the playlist it plays
+    private static func cardId(_ card: JSONNode, in item: JSONNode) -> String? {
+        card.browseId ?? YouTubeMusicItemParser.watchPlaylistId(of: card)
+            ?? item.browseId ?? YouTubeMusicItemParser.watchPlaylistId(of: item)
     }
 
-    private static func allFlexTextRuns(_ item: [String: Any], index: Int) -> [String] {
-        guard let flexColumns = item["flexColumns"] as? [[String: Any]],
-              index < flexColumns.count else { return [] }
-        let column = flexColumns[index]
-        let flexRenderer = column["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any]
-        ?? column["musicResponsiveListItemColumnRenderer"] as? [String: Any]
-        guard let runs = flexRenderer?["text"] as? [String: Any],
-              let runsArray = runs["runs"] as? [[String: Any]] else { return [] }
-        return runsArray.compactMap { $0["text"] as? String }
+    private struct LibraryToggle {
+        var addToken: String?
+        var removeToken: String?
+        var isToggled = false
     }
 
-    private static func thumbnailUrl(_ item: [String: Any]) -> String? {
-        guard let thumbnail = item["thumbnail"] as? [String: Any],
-              let musicThumbnail = thumbnail["musicThumbnailRenderer"] as? [String: Any]
-                ?? thumbnail["musicThumbnailRenderer"] as? [String: Any],
-              let thumb = musicThumbnail["thumbnail"] as? [String: Any]
-                ?? thumbnail["thumbnails"] as? [String: Any],
-              let url = InnerTubeJSON.lastThumbnailURL(thumb["thumbnails"] as? [[String: Any]]) else { return nil }
-        return uncroppedURL(url)
-    }
-
-    private static func menuItems(_ item: [String: Any]) -> [[String: Any]]? {
-        guard let menu = item["menu"] as? [String: Any],
-              let menuRenderer = menu["menuRenderer"] as? [String: Any],
-              let items = menuRenderer["items"] as? [[String: Any]] else { return nil }
-        return items
-    }
-
-    private static func twoRowItem(_ item: [String: Any]) -> [String: Any]? {
-        item["musicTwoRowItemRenderer"] as? [String: Any]
-    }
-
-    private static func twoRowTitle(_ item: [String: Any]) -> String? {
-        guard let title = item["title"] as? [String: Any],
-              let runs = title["runs"] as? [[String: Any]],
-              let first = runs.first,
-              let text = first["text"] as? String else { return nil }
-        return text
-    }
-
-    private static func twoRowSubtitle(_ item: [String: Any]) -> String? {
-        guard let subtitle = item["subtitle"] as? [String: Any],
-              let runs = subtitle["runs"] as? [[String: Any]],
-              let first = runs.first,
-              let text = first["text"] as? String else { return nil }
-        return text
-    }
-
-    private static func twoRowThumbnailUrl(_ item: [String: Any]) -> String? {
-        if let thumbnailRenderer = item["thumbnailRenderer"] as? [String: Any],
-           let musicThumbnail = thumbnailRenderer["musicThumbnailRenderer"] as? [String: Any],
-           let thumbnail = musicThumbnail["thumbnail"] as? [String: Any],
-           let url = InnerTubeJSON.lastThumbnailURL(thumbnail["thumbnails"] as? [[String: Any]]) { return uncroppedURL(url) }
-        if let thumbnail = item["thumbnail"] as? [String: Any],
-           let musicThumbnail = thumbnail["musicThumbnailRenderer"] as? [String: Any],
-           let thumb = musicThumbnail["thumbnail"] as? [String: Any],
-           let url = InnerTubeJSON.lastThumbnailURL(thumb["thumbnails"] as? [[String: Any]]) { return uncroppedURL(url) }
-        return nil
-    }
-
-    private static func browseId(_ item: [String: Any]) -> String? {
-        guard let nav = item["navigationEndpoint"] as? [String: Any],
-              let browse = nav["browseEndpoint"] as? [String: Any],
-              let bid = browse["browseId"] as? String else { return nil }
-        return bid
-    }
-
-    private static func twoRowBrowseId(renderer: [String: Any], item: [String: Any]) -> String? {
-        // Check inside renderer first
-        if let nav = renderer["navigationEndpoint"] as? [String: Any] {
-            if let browse = nav["browseEndpoint"] as? [String: Any],
-               let bid = browse["browseId"] as? String { return bid }
-            if let watch = nav["watchEndpoint"] as? [String: Any],
-               let pid = watch["playlistId"] as? String { return pid }
+    /// The row menu's "Save to library" toggle
+    private static func libraryToggle(_ row: JSONNode) -> LibraryToggle {
+        for item in row.at("menu", "menuRenderer", "items").elements {
+            guard let toggle = item["toggleMenuServiceItemRenderer"] else { continue }
+            let add = toggle.at("defaultServiceEndpoint", "feedbackEndpoint", "feedbackToken")?.string
+            let remove = toggle.at("toggledServiceEndpoint", "feedbackEndpoint", "feedbackToken")?.string
+            guard add != nil || remove != nil else { continue }
+            let icon = toggle.at("defaultIcon", "iconType")?.string ?? ""
+            return LibraryToggle(addToken: add, removeToken: remove, isToggled: icon.contains("REMOVE") || icon == "CHECK_CHECK")
         }
-        // Fallback to item level
-        if let nav = item["navigationEndpoint"] as? [String: Any] {
-            if let browse = nav["browseEndpoint"] as? [String: Any],
-               let bid = browse["browseId"] as? String { return bid }
-            if let watch = nav["watchEndpoint"] as? [String: Any],
-               let pid = watch["playlistId"] as? String { return pid }
-        }
-        return nil
+        return LibraryToggle()
     }
 
-    private static func playlistId(_ item: [String: Any]) -> String? {
-        guard let nav = item["navigationEndpoint"] as? [String: Any],
-              let watch = nav["watchEndpoint"] as? [String: Any],
-              let pid = watch["playlistId"] as? String else { return nil }
-        return pid
+    /// Seconds from the first badge, else a clock in the byline
+    private static func duration(_ row: JSONNode, byline: [String]) -> Int {
+        let text = firstRun(row["badges"].elements.first?.at("musicInlineBadgeRenderer", "text"))
+            ?? byline.first { $0.contains(":") && $0.count <= 8 }
+        return text.flatMap { DurationFormat.parseClock($0) ?? Int($0) } ?? 0
+    }
+
+    /// Byline runs that don't name an artist
+    private static let bylineLabels: Set<String> = [
+        "", "•", "song", "video", "track", "music", "podcast", "episode", ",", "&", "and", "feat.", "ft.", "featuring"
+    ]
+    private static let bylineCount = try? NSRegularExpression(
+        pattern: #"^\d+(\.\d+)?[KMBT]?\s*(views|downloads|listeners|subscribers)$"#, options: .caseInsensitive
+    )
+
+    private static func isArtist(_ run: String) -> Bool {
+        let text = run.trimmingCharacters(in: .whitespaces).lowercased()
+        return !bylineLabels.contains(text) && !text.hasPrefix("http")
+            && bylineCount?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) == nil
     }
 }
 
-// MARK: Parsing helpers
-
-private struct LibraryToggleState {
-    var addToken: String?
-    var removeToken: String?
-    var isToggled: Bool
-}
+// MARK: - Items
 
 extension LibraryBrowseParser {
-    private static func libraryTokens(_ item: [String: Any]) -> LibraryToggleState {
-        guard let items = menuItems(item) else { return LibraryToggleState(addToken: nil, removeToken: nil, isToggled: false) }
-        for menuItem in items {
-            guard let toggle = menuItem["toggleMenuServiceItemRenderer"] as? [String: Any] else { continue }
-            let defaultIcon = toggle["defaultIcon"] as? [String: Any]
-            let defaultIconType = defaultIcon?["iconType"] as? String
-
-            let defaultEndpoint = toggle["defaultServiceEndpoint"] as? [String: Any]
-            let toggledEndpoint = toggle["toggledServiceEndpoint"] as? [String: Any]
-
-            let defaultToken = feedbackToken(from: defaultEndpoint)
-            let toggledToken = feedbackToken(from: toggledEndpoint)
-
-            // Determine the current state based on the default icon type
-            let isCurrentlyToggled: Bool
-            if let defaultType = defaultIconType {
-                let defaultIsRemove = defaultType.contains("REMOVE") || defaultType == "CHECK_CHECK"
-                isCurrentlyToggled = defaultIsRemove
-            } else {
-                isCurrentlyToggled = false
-            }
-
-            if let defaultToken {
-                return LibraryToggleState(addToken: defaultToken, removeToken: toggledToken, isToggled: isCurrentlyToggled)
-            } else if let toggledToken {
-                return LibraryToggleState(addToken: defaultToken, removeToken: toggledToken, isToggled: isCurrentlyToggled)
-            }
-        }
-        return LibraryToggleState(addToken: nil, removeToken: nil, isToggled: false)
-    }
-
-    private static func feedbackToken(from endpoint: [String: Any]?) -> String? {
-        guard let endpoint,
-              let feedback = endpoint["feedbackEndpoint"] as? [String: Any],
-              let token = feedback["feedbackToken"] as? String else { return nil }
-        return token
-    }
-
-    private static func durationSeconds(_ item: [String: Any]) -> Int {
-        // Duration may appear as a badge on the thumbnail or in the subtitle
-        if let badges = item["badges"] as? [[String: Any]],
-           let first = badges.first,
-           let badge = first["musicInlineBadgeRenderer"] as? [String: Any],
-           let runs = badge["text"] as? [String: Any],
-           let runsArray = runs["runs"] as? [[String: Any]],
-           let firstRun = runsArray.first,
-           let text = firstRun["text"] as? String {
-            return DurationFormat.parseClock(text) ?? Int(text) ?? 0
-        }
-        // Fallback: check flex column subtitle for duration pattern
-        let subtitleRuns = allFlexTextRuns(item, index: 1)
-        for run in subtitleRuns {
-            if run.contains(":") && run.count <= 8 {
-                return DurationFormat.parseClock(run) ?? Int(run) ?? 0
-            }
-        }
-        return 0
-    }
-}
-
-// MARK: Item parsers
-
-extension LibraryBrowseParser {
-    public static func parseSong(_ item: [String: Any]) -> ParsedSong? {
-        guard let renderer = responsiveListItem(item) else { return nil }
-        // videoId may be at renderer level or inside playlistItemData or navigationEndpoint.watchEndpoint
-        let videoId: String
-        if let vid = renderer["videoId"] as? String {
-            videoId = vid
-        } else if let pid = renderer["playlistItemData"] as? [String: Any],
-                  let vid = pid["videoId"] as? String {
-            videoId = vid
-        } else if let nav = renderer["navigationEndpoint"] as? [String: Any],
-                  let watch = nav["watchEndpoint"] as? [String: Any],
-                  let vid = watch["videoId"] as? String {
-            videoId = vid
-        } else { return nil }
-        let title = flexText(renderer, index: 0) ?? "Unknown"
-        let artistsText = allFlexTextRuns(renderer, index: 1)
-        let nonArtistLabels: Set<String> = ["song", "video", "track", "music", "podcast", "episode"]
-        let conjunctions: Set<String> = [",", "&", "and", "feat.", "ft.", "featuring"]
-        let artists = artistsText.filter {
-            let trimmed = $0.trimmingCharacters(in: .whitespaces)
-            let lower = trimmed.lowercased()
-            guard !trimmed.isEmpty && trimmed != "•" && !trimmed.hasPrefix("http") else { return false }
-            if nonArtistLabels.contains(lower) { return false }
-            if conjunctions.contains(lower) { return false }
-            let viewsPattern = "^\\d+(\\.\\d+)?[KMBT]?\\s*(views|downloads|listeners|subscribers)$"
-            if lower.range(of: viewsPattern, options: [.regularExpression, .caseInsensitive]) != nil { return false }
-            return true
-        }
-        let albumRun = allFlexTextRuns(renderer, index: 2).filter { $0 != " • " && !$0.hasPrefix("http") }
-        let album = albumRun.first
-        let tokens = libraryTokens(renderer)
+    public static func parseSong(_ item: JSONNode) -> ParsedSong? {
+        guard let row = item["musicResponsiveListItemRenderer"],
+              let videoId = row["videoId"]?.string ?? row.at("playlistItemData", "videoId")?.string
+                ?? row.at("navigationEndpoint", "watchEndpoint", "videoId")?.string else { return nil }
+        let byline = runs(row.flexColumn(1))
+        let toggle = libraryToggle(row)
         return ParsedSong(
             videoId: videoId,
-            title: title,
-            artists: artists,
+            title: firstRun(row.flexColumn(0)) ?? "Unknown",
+            artists: byline.filter(isArtist),
             artistIds: [],
-            album: album,
+            album: runs(row.flexColumn(2)).first { $0 != " • " && !$0.hasPrefix("http") },
             albumId: nil,
-            duration: durationSeconds(renderer),
-            thumbnailUrl: thumbnailUrl(renderer),
-            isLiked: tokens.isToggled,
-            libraryAddToken: tokens.addToken,
-            libraryRemoveToken: tokens.removeToken
+            duration: duration(row, byline: byline),
+            thumbnailUrl: YouTubeMusicItemParser.thumbnail(of: row),
+            isLiked: toggle.isToggled,
+            libraryAddToken: toggle.addToken,
+            libraryRemoveToken: toggle.removeToken
         )
     }
 
-    public static func parseAlbum(_ item: [String: Any]) -> ParsedAlbum? {
-        // Try musicResponsiveListItemRenderer (shelf view)
-        if let renderer = responsiveListItem(item),
-           let bid = browseId(renderer) {
-            let title = flexText(renderer, index: 0) ?? "Unknown"
-            let subtitleRuns = allFlexTextRuns(renderer, index: 1)
-            let artist = subtitleRuns.first(where: { $0 != " • " && !$0.hasPrefix("http") })
-            var songCount = 0
-            var duration = 0
-            for run in subtitleRuns {
-                if run.contains("song") || run.contains("Songs") || run.contains("tracks") {
-                    let num = run.trimmingCharacters(in: .whitespaces).split(separator: " ").first ?? ""
-                    songCount = Int(num) ?? 0
-                }
-                if run.contains(":") {
-                    duration = DurationFormat.parseClock(run) ?? Int(run) ?? 0
-                }
-            }
+    public static func parseAlbum(_ item: JSONNode) -> ParsedAlbum? {
+        if let row = item["musicResponsiveListItemRenderer"], let id = row.browseId {
+            let byline = runs(row.flexColumn(1))
+            let count = byline.last { $0.contains("song") || $0.contains("Songs") || $0.contains("tracks") }
+            let length = byline.last { $0.contains(":") }
             return ParsedAlbum(
-                browseId: bid,
-                title: title,
-                artist: artist,
-                thumbnailUrl: thumbnailUrl(renderer),
-                songCount: songCount,
-                duration: duration,
-                playlistId: playlistId(renderer)
+                browseId: id,
+                title: firstRun(row.flexColumn(0)) ?? "Unknown",
+                artist: byline.first { $0 != " • " && !$0.hasPrefix("http") },
+                thumbnailUrl: YouTubeMusicItemParser.thumbnail(of: row),
+                songCount: count?.split(separator: " ").first.flatMap { Int($0) } ?? 0,
+                duration: length.flatMap { DurationFormat.parseClock($0) ?? Int($0) } ?? 0,
+                playlistId: YouTubeMusicItemParser.watchPlaylistId(of: row)
             )
         }
-
-        // Try musicTwoRowItemRenderer (grid view)
-        if let renderer = twoRowItem(item),
-           let bid = twoRowBrowseId(renderer: renderer, item: item) {
-            let title = twoRowTitle(renderer) ?? "Unknown"
-            let artist = twoRowSubtitle(renderer)
-            return ParsedAlbum(
-                browseId: bid,
-                title: title,
-                artist: artist,
-                thumbnailUrl: twoRowThumbnailUrl(renderer),
-                songCount: 0,
-                duration: 0,
-                playlistId: nil
-            )
-        }
-        return nil
+        guard let card = item["musicTwoRowItemRenderer"], let id = cardId(card, in: item) else { return nil }
+        return ParsedAlbum(
+            browseId: id,
+            title: firstRun(card["title"]) ?? "Unknown",
+            artist: firstRun(card["subtitle"]),
+            thumbnailUrl: YouTubeMusicItemParser.thumbnail(of: card),
+            songCount: 0,
+            duration: 0,
+            playlistId: nil
+        )
     }
 
-    public static func parseArtist(_ item: [String: Any]) -> ParsedArtist? {
-        // Try musicResponsiveListItemRenderer (shelf view)
-        if let renderer = responsiveListItem(item),
-           let bid = browseId(renderer) {
-            let title = flexText(renderer, index: 0) ?? "Unknown"
-            let tokens = libraryTokens(renderer)
-            return ParsedArtist(
-                browseId: bid,
-                name: title,
-                thumbnailUrl: thumbnailUrl(renderer),
-                isSubscribed: tokens.isToggled,
-                channelId: bid
+    public static func parseArtist(_ item: JSONNode) -> ParsedArtist? {
+        parseSubscription(item).map {
+            ParsedArtist(
+                browseId: $0.id, name: $0.name, thumbnailUrl: $0.artwork, isSubscribed: $0.isToggled ?? false, channelId: $0.id
             )
         }
-
-        // Try musicTwoRowItemRenderer (grid view)
-        if let renderer = twoRowItem(item),
-           let bid = twoRowBrowseId(renderer: renderer, item: item) {
-            let title = twoRowTitle(renderer) ?? "Unknown"
-            return ParsedArtist(
-                browseId: bid,
-                name: title,
-                thumbnailUrl: twoRowThumbnailUrl(renderer),
-                isSubscribed: false,
-                channelId: bid
-            )
-        }
-        return nil
     }
 
-    public static func parsePlaylist(_ item: [String: Any]) -> ParsedPlaylist? {
-        // Try musicResponsiveListItemRenderer (shelf view)
-        if let renderer = responsiveListItem(item),
-           let bid = browseId(renderer) {
-            let title = flexText(renderer, index: 0) ?? "Unknown"
-            let subtitleRuns = allFlexTextRuns(renderer, index: 1)
-            var songCount: Int?
-            for run in subtitleRuns {
-                if let num = Int(run.trimmingCharacters(in: .whitespaces)) {
-                    songCount = num
-                    break
-                }
-            }
+    public static func parsePodcast(_ item: JSONNode) -> ParsedPodcast? {
+        // Only podcasts you follow come as cards
+        parseSubscription(item).map {
+            ParsedPodcast(browseId: $0.id, name: $0.name, thumbnailUrl: $0.artwork, isSubscribed: $0.isToggled ?? true)
+        }
+    }
+
+    public static func parsePlaylist(_ item: JSONNode) -> ParsedPlaylist? {
+        parseSubscription(item).map { playlist in
+            let byline = runs(item["musicResponsiveListItemRenderer"]?.flexColumn(1))
             return ParsedPlaylist(
-                browseId: bid,
-                title: title,
-                songCount: songCount,
-                thumbnailUrl: thumbnailUrl(renderer)
+                browseId: playlist.id,
+                title: playlist.name,
+                songCount: byline.lazy.compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.first,
+                thumbnailUrl: playlist.artwork
             )
         }
-
-        // Try musicTwoRowItemRenderer (grid view)
-        if let renderer = twoRowItem(item),
-           let bid = twoRowBrowseId(renderer: renderer, item: item) {
-            let title = twoRowTitle(renderer) ?? "Unknown"
-            return ParsedPlaylist(
-                browseId: bid,
-                title: title,
-                songCount: nil,
-                thumbnailUrl: twoRowThumbnailUrl(renderer)
-            )
-        }
-        return nil
     }
-}
 
-// MARK: Podcast & Episode parsers
+    /// What a row or card for a page has in common; `isToggled` is nil for cards, which have no library toggle
+    private struct Subscription {
+        var id: String
+        var name: String
+        var artwork: String?
+        var isToggled: Bool?
+    }
 
-extension LibraryBrowseParser {
-    public static func parsePodcast(_ item: [String: Any]) -> ParsedPodcast? {
-        if let renderer = twoRowItem(item),
-           let bid = twoRowBrowseId(renderer: renderer, item: item) {
-            let title = twoRowTitle(renderer) ?? "Unknown"
-            return ParsedPodcast(
-                browseId: bid,
-                name: title,
-                thumbnailUrl: twoRowThumbnailUrl(renderer),
-                isSubscribed: true
+    private static func parseSubscription(_ item: JSONNode) -> Subscription? {
+        if let row = item["musicResponsiveListItemRenderer"], let id = row.browseId {
+            return Subscription(
+                id: id,
+                name: firstRun(row.flexColumn(0)) ?? "Unknown",
+                artwork: YouTubeMusicItemParser.thumbnail(of: row),
+                isToggled: libraryToggle(row).isToggled
             )
         }
-        guard let renderer = responsiveListItem(item),
-              let bid = browseId(renderer) else { return nil }
-        let title = flexText(renderer, index: 0) ?? "Unknown"
-        let tokens = libraryTokens(renderer)
-        return ParsedPodcast(
-            browseId: bid,
-            name: title,
-            thumbnailUrl: thumbnailUrl(renderer),
-            isSubscribed: tokens.isToggled
+        guard let card = item["musicTwoRowItemRenderer"], let id = cardId(card, in: item) else { return nil }
+        return Subscription(
+            id: id, name: firstRun(card["title"]) ?? "Unknown", artwork: YouTubeMusicItemParser.thumbnail(of: card), isToggled: nil
         )
     }
 }
 
-// MARK: Convenience parsers
+// MARK: - Pages
 
 extension LibraryBrowseParser {
-    public static func parseSongs(from response: [String: Any]) -> [ParsedSong] {
-        guard let items = extractItems(from: response) else { return [] }
-        return items.compactMap { parseSong($0) }
+    public static func parseSongs(from page: JSONNode) -> [ParsedSong] {
+        (extractItems(from: page) ?? []).compactMap(parseSong)
     }
 
-    public static func parseAlbums(from response: [String: Any]) -> [ParsedAlbum] {
-        guard let items = extractItems(from: response) else { return [] }
-        return items.compactMap { parseAlbum($0) }
+    public static func parseAlbums(from page: JSONNode) -> [ParsedAlbum] {
+        (extractItems(from: page) ?? []).compactMap(parseAlbum)
     }
 
-    public static func parseArtists(from response: [String: Any]) -> [ParsedArtist] {
-        guard let items = extractItems(from: response) else { return [] }
-        return items.compactMap { parseArtist($0) }
+    public static func parseArtists(from page: JSONNode) -> [ParsedArtist] {
+        (extractItems(from: page) ?? []).compactMap(parseArtist)
     }
 
-    public static func parsePlaylists(from response: [String: Any]) -> [ParsedPlaylist] {
-        guard let items = extractItems(from: response) else { return [] }
-        return items.compactMap { parsePlaylist($0) }
+    public static func parsePlaylists(from page: JSONNode) -> [ParsedPlaylist] {
+        (extractItems(from: page) ?? []).compactMap(parsePlaylist)
     }
 
-    public static func parsePodcasts(from response: [String: Any]) -> [ParsedPodcast] {
-        guard let items = extractItems(from: response) else { return [] }
-        return items.compactMap { parsePodcast($0) }
+    public static func parsePodcasts(from page: JSONNode) -> [ParsedPodcast] {
+        (extractItems(from: page) ?? []).compactMap(parsePodcast)
     }
 
     /// Community playlists off an artist page: shelf rows whose browse id is
     /// a plain playlist (no radio, mixes, or album links), capped at 10.
-    public static func extractCommunityPlaylists(from json: [String: Any]) -> [ParsedPlaylist] {
-        guard let sections = BrowseLens.browseSections(json) else { return [] }
-
-        var playlists: [ParsedPlaylist] = []
-        for section in sections {
-            guard playlists.count < 10 else { break }
-            guard let shelf = section["musicShelfRenderer"] as? [String: Any],
-                  let contents = shelf["contents"] as? [[String: Any]] else { continue }
-            for entry in contents {
-                guard playlists.count < 10 else { break }
-                guard let renderer = entry["musicResponsiveListItemRenderer"] as? [String: Any] else { continue }
-                guard let nav = renderer["navigationEndpoint"] as? [String: Any],
-                      let browse = nav["browseEndpoint"] as? [String: Any],
-                      let bid = browse["browseId"] as? String else { continue }
-                let stripped = normalizePlaylistId(bid)
-                guard !stripped.hasPrefix("RD"),
-                      !stripped.hasPrefix("OLAK"),
-                      !stripped.hasPrefix("MPREb_") else { continue }
-                if let playlist = parsePlaylist(entry) {
-                    playlists.append(playlist)
-                }
-            }
-        }
-        return playlists
+    public static func extractCommunityPlaylists(from page: JSONNode) -> [ParsedPlaylist] {
+        let rows = (BrowseLens.browseSections(page) ?? []).lazy.flatMap { $0.at("musicShelfRenderer", "contents").elements }
+        return Array(rows.filter { row in
+            guard let id = row["musicResponsiveListItemRenderer"]?.browseId.map(normalizePlaylistId) else { return false }
+            return !["RD", "OLAK", "MPREb_"].contains(where: id.hasPrefix)
+        }.compactMap(parsePlaylist).prefix(10))
     }
 
     /// Strips the `VL` browse prefix down to the raw playlist id.

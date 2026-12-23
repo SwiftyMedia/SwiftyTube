@@ -23,7 +23,7 @@ struct SubscribedChannelsParserTests {
           "videoCountText": {"simpleText": "1.2M subscribers"}
         }}]}}}
         """.utf8)) as? [String: Any])
-        let channel = try #require(YouTubeFeedParser.channels(in: page).first)
+        let channel = try #require(YouTubeFeedParser.channels(in: .converted(page)).first)
         #expect(channel.channelId == "UCxyz")
         #expect(channel.handle == "achannel")
         #expect(channel.subscriberCountText == "1.2M subscribers")

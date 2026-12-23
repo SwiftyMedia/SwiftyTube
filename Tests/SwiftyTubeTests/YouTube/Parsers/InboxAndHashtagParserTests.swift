@@ -10,14 +10,9 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 @Suite("Notifications inbox")
 struct YouTubeNotificationsParserTests {
-    private let menu = jsonObject(#"""
+    private let menu = jsonNode(#"""
     {
       "onResponseReceivedEndpoints": [ { "openPopupAction": { "popup": { "multiPageMenuRenderer": { "sections": [
         { "multiPageMenuNotificationSectionRenderer": { "items": [
@@ -50,7 +45,7 @@ struct YouTubeNotificationsParserTests {
 
     @Test("The browse inbox keeps its sections in order, with the browse token")
     func browseSections() {
-        let inbox = jsonObject(#"""
+        let inbox = jsonNode(#"""
         { "onResponseReceivedEndpoints": [ { "openPopupAction": { "popup": { "multiPageMenuRenderer": { "sections": [
           { "multiPageMenuNotificationSectionRenderer": {
               "notificationSectionTitle": { "simpleText": "Important" },
@@ -118,8 +113,7 @@ struct YouTubeNotificationsParserTests {
                 "serializedOptOut": "OPTA", "serializedRecordInteractionsRequest": "RECA" } } } }
           ] } } } }
         """
-        let json = try JSONSerialization.jsonObject(with: Data(item.utf8)) as? [String: Any]
-        let renderer = try #require(json?["notificationRenderer"] as? [String: Any])
+        let renderer = try #require(jsonNode(item)["notificationRenderer"])
         let notification = try #require(YouTubeNotificationsParser.notification(from: renderer))
         #expect(notification.hideRequest == "HIDE9")
         #expect(notification.optOuts == [.init(title: "Turn off all from A", serializedOptOut: "OPTA", recordRequest: "RECA")])
@@ -147,10 +141,10 @@ struct YouTubeNotificationsParserTests {
 
     @Test("Shorts, wrapped commands and the web address")
     func targets() {
-        let short = jsonObject(#"{ "reelWatchEndpoint": { "videoId": "s1" } }"#)
+        let short = jsonNode(#"{ "reelWatchEndpoint": { "videoId": "s1" } }"#)
         #expect(YouTubeNotificationsParser.target(in: short) == .short(videoId: "s1"))
 
-        let wrapped = jsonObject(#"""
+        let wrapped = jsonNode(#"""
         { "commandMetadata": { "webCommandMetadata": { "url": "/post/UgkxPOST" } },
           "commandExecutorCommand": { "commands": [
             { "markNotificationsReadCommand": {} },
@@ -160,13 +154,13 @@ struct YouTubeNotificationsParserTests {
         #expect(YouTubeNotificationsParser.target(in: wrapped) == .browse(browseId: "FEpost_detail", params: "P"))
         #expect(YouTubeNotificationsParser.webURL(in: wrapped) == "https://www.youtube.com/post/UgkxPOST")
 
-        let resolved = jsonObject(#"{ "endpoint": { "watchEndpoint": { "videoId": "v9", "startTimeSeconds": 12 } } }"#)
+        let resolved = jsonNode(#"{ "endpoint": { "watchEndpoint": { "videoId": "v9", "startTimeSeconds": 12 } } }"#)
         #expect(YouTubeNotificationsParser.target(inResolved: resolved) == .video(videoId: "v9", startSeconds: 12))
     }
 
     @Test("Older pages come as appended items, with the next token")
     func continuationPage() {
-        let older = jsonObject(#"""
+        let older = jsonNode(#"""
         {
           "onResponseReceivedEndpoints": [ { "appendContinuationItemsAction": { "continuationItems": [
             { "notificationRenderer": {
@@ -190,14 +184,14 @@ struct YouTubeNotificationsParserTests {
         #expect(page.items[1].target == .short(videoId: "s1"))
         #expect(page.continuation == "NEXT2")
 
-        let last = jsonObject(#"{ "onResponseReceivedEndpoints": [ { "appendContinuationItemsAction": { "continuationItems": [] } } ] }"#)
+        let last = jsonNode(#"{ "onResponseReceivedEndpoints": [ { "appendContinuationItemsAction": { "continuationItems": [] } } ] }"#)
         #expect(YouTubeNotificationsParser.page(in: last).items.isEmpty)
         #expect(YouTubeNotificationsParser.page(in: last).continuation == nil)
     }
 
     @Test("Without ids, identical messages stay apart by their click, not their age")
     func fallbackIds() {
-        let menu = jsonObject(#"""
+        let menu = jsonNode(#"""
         { "items": [
           { "notificationRenderer": { "shortMessage": { "simpleText": "Your video was approved" },
               "sentTimeText": { "simpleText": "1 day ago" },
@@ -213,7 +207,7 @@ struct YouTubeNotificationsParserTests {
 
     @Test("The web address is the endpoint's own before a nested command's")
     func webURLPrefersTopLevel() {
-        let endpoint = jsonObject(#"""
+        let endpoint = jsonNode(#"""
         { "commandMetadata": { "webCommandMetadata": { "url": "/watch?v=top" } },
           "commandExecutorCommand": { "commands": [
             { "commandMetadata": { "webCommandMetadata": { "url": "/nested-a" } }, "browseEndpoint": { "browseId": "A" } },
@@ -222,21 +216,21 @@ struct YouTubeNotificationsParserTests {
         """#)
         #expect(YouTubeNotificationsParser.webURL(in: endpoint) == "https://www.youtube.com/watch?v=top")
 
-        let nestedOnly = jsonObject(#"""
+        let nestedOnly = jsonNode(#"""
         { "commandExecutorCommand": { "commands": [
             { "commandMetadata": { "webCommandMetadata": { "url": "https://www.youtube.com/post/P" } } }
         ]}}
         """#)
         #expect(YouTubeNotificationsParser.webURL(in: nestedOnly) == "https://www.youtube.com/post/P")
-        #expect(YouTubeNotificationsParser.webURL(in: [:]) == nil)
+        #expect(YouTubeNotificationsParser.webURL(in: .empty) == nil)
     }
 
     @Test("The unread count comes plain or as an action")
     func unseenCount() {
-        #expect(YouTubeNotificationsParser.unseenCount(in: ["unseenCount": 4]) == 4)
-        let action = jsonObject(#"{ "actions": [ { "updateNotificationsUnseenCountAction": { "unseenCount": "12" } } ] }"#)
+        #expect(YouTubeNotificationsParser.unseenCount(in: .converted(["unseenCount": 4])) == 4)
+        let action = jsonNode(#"{ "actions": [ { "updateNotificationsUnseenCountAction": { "unseenCount": "12" } } ] }"#)
         #expect(YouTubeNotificationsParser.unseenCount(in: action) == 12)
-        #expect(YouTubeNotificationsParser.unseenCount(in: [:]) == nil)
+        #expect(YouTubeNotificationsParser.unseenCount(in: .empty) == nil)
     }
 }
 
@@ -244,17 +238,17 @@ struct YouTubeNotificationsParserTests {
 struct YouTubeHashtagParserTests {
     @Test("A resolved hashtag link gives its browse params")
     func resolved() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "endpoint": { "browseEndpoint": { "browseId": "FEhashtag", "params": "6gUNCgltaW5lY3JhZnQYAQ%3D%3D" } } }
         """#)
         #expect(YouTubeHashtagParser.browseParams(inResolved: json) == "6gUNCgltaW5lY3JhZnQYAQ%3D%3D")
-        let channel = jsonObject(#"{ "endpoint": { "browseEndpoint": { "browseId": "UCabc" } } }"#)
+        let channel = jsonNode(#"{ "endpoint": { "browseEndpoint": { "browseId": "UCabc" } } }"#)
         #expect(YouTubeHashtagParser.browseParams(inResolved: channel) == nil)
     }
 
     @Test("The page has its title, counts and videos")
     func page() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         {
           "header": { "pageHeaderRenderer": {
             "pageTitle": "#minecraft",

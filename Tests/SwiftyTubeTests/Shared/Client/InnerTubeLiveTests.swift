@@ -17,14 +17,14 @@ struct InnerTubeLiveTests {
     @Test("YouTube search returns contents")
     func youtubeSearch() async throws {
         let client = InnerTubeClient(config: .youtube)
-        let json = try await client.search(query: "lofi hip hop")
+        let json = try await client.searchNode(query: "lofi hip hop")
         #expect(json["contents"] != nil)
     }
 
     @Test("Browse captures visitorData into auth")
     func browseCapturesVisitorData() async throws {
         let client = InnerTubeClient(config: .youtube)
-        let json = try await client.browse(browseId: "FEwhat_to_watch")
+        let json = try await client.browseNode(browseId: "FEwhat_to_watch")
         #expect(json["contents"] != nil)
         let auth = await client.currentAuth()
         #expect(auth.visitorData != nil)
@@ -41,7 +41,7 @@ struct InnerTubeLiveTests {
     @Test("YouTube Music search returns contents")
     func musicSearch() async throws {
         let client = InnerTubeClient(config: .music)
-        let json = try await client.search(query: "lofi")
+        let json = try await client.searchNode(query: "lofi")
         #expect(json["contents"] != nil)
     }
 

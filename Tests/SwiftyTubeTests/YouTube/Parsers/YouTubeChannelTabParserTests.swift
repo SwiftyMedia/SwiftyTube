@@ -10,16 +10,11 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 @Suite("YouTube channel tabs")
 struct YouTubeChannelTabParserTests {
     @Test("tab kind comes from the web path, whatever the title's language")
     func tabKinds() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [
           { "tabRenderer": { "title": "Übersicht", "selected": true, "endpoint": {
               "commandMetadata": { "webCommandMetadata": { "url": "/@Rick/featured" } },
@@ -46,7 +41,7 @@ struct YouTubeChannelTabParserTests {
 
     @Test("channel Shorts tab items get their thumbnail")
     func shortsThumbnail() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "shortsLockupViewModel": {
             "onTap": { "innertubeCommand": { "reelWatchEndpoint": {
                 "videoId": "s1",
@@ -71,7 +66,7 @@ struct YouTubeChannelTabParserTests {
 
     @Test("channel playlist lockups read the count off the thumbnail badge")
     func playlistBadgeCount() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "lockupViewModel": {
             "contentId": "PL1",
             "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
@@ -100,7 +95,7 @@ struct YouTubeChannelTabParserTests {
 
     @Test("next page comes from the tab's grid, not the header's About panel")
     func continuationSkipsHeaderPanel() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         {
           "header": { "pageHeaderRenderer": { "content": { "pageHeaderViewModel": { "description": {
             "descriptionPreviewViewModel": { "onTap": { "innertubeCommand": { "showEngagementPanelEndpoint": {
@@ -125,7 +120,7 @@ struct YouTubeChannelTabParserTests {
 
     @Test("watch-next lockups take the channel id from the avatar")
     func relatedChannelFromAvatar() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "lockupViewModel": {
             "contentId": "v1",
             "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
@@ -149,7 +144,7 @@ struct YouTubeChannelTabParserTests {
 
     @Test("handle drops the tab from a tab link")
     func handleWithoutTab() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "header": { "pageHeaderRenderer": {
             "pageTitle": "Tectone",
             "content": { "pageHeaderViewModel": { "attribution": { "attributionViewModel": { "suffix": {
@@ -180,18 +175,18 @@ struct YouTubeChannelTabParserTests {
             } }
         } }
         """#
-        let fromRow = YouTubeChannelParser.channelPage(in: jsonObject("{ \(header) }")).channel
+        let fromRow = YouTubeChannelParser.channelPage(in: jsonNode("{ \(header) }")).channel
         #expect(fromRow?.handle == "AsmonTV")
         #expect(fromRow?.subscriberCountText == "4.77M subscribers")
 
         let vanity = #""metadata": { "channelMetadataRenderer": { "vanityChannelUrl": "http://www.youtube.com/@Asmon" } }"#
-        let fromVanity = YouTubeChannelParser.channelPage(in: jsonObject("{ \(header), \(vanity) }")).channel
+        let fromVanity = YouTubeChannelParser.channelPage(in: jsonNode("{ \(header), \(vanity) }")).channel
         #expect(fromVanity?.handle == "Asmon")
     }
 
     @Test("playlistRenderer reads its nested thumbnails")
     func releaseThumbnail() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "playlistRenderer": {
             "playlistId": "OLAK1",
             "title": { "simpleText": "Raindrops" },

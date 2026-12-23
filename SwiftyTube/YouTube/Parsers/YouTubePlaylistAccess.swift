@@ -51,57 +51,39 @@ public struct YouTubePlaylistAccess: Sendable, Equatable {
 
 public extension YouTubeFeedParser {
     /// Ownership from the video list's `isEditable`/`canReorder` or, when it's empty, the header's Delete; privacy and description from the header, saved state from its Save toggle
-    static func playlistAccess(in json: [String: Any]) -> YouTubePlaylistAccess {
+    static func playlistAccess(in page: JSONNode) -> YouTubePlaylistAccess {
         var access = YouTubePlaylistAccess()
-        if let contents = json["contents"] {
-            walk(contents) { renderer, key in
-                guard key == "playlistVideoListRenderer" else { return }
-                access.isEditable = access.isEditable || renderer["isEditable"] as? Bool == true
-                access.canReorder = access.canReorder || renderer["canReorder"] as? Bool == true
-            }
+        page["contents"]?.forEach(["playlistVideoListRenderer"]) { list, _ in
+            access.isEditable = access.isEditable || list["isEditable"]?.bool == true
+            access.canReorder = access.canReorder || list["canReorder"]?.bool == true
+            return true
         }
-        guard let header = InnerTubeDecode.dict(
-            at: ["header", "pageHeaderRenderer", "content", "pageHeaderViewModel"], in: json
-        ) else { return access }
+        guard let header = page.at("header", "pageHeaderRenderer", "content", "pageHeaderViewModel") else { return access }
 
         // An empty playlist has no video list to say it's yours
-        walk(header["actions"] ?? [:]) { _, key in
-            if key == "deletePlaylistEndpoint" { access.isEditable = true }
-        }
-        let rows = InnerTubeDecode.array(at: ["metadata", "contentMetadataViewModel", "metadataRows"], in: header) ?? []
-        let words = rows.flatMap { $0["metadataParts"] as? [[String: Any]] ?? [] }
-            .compactMap { InnerTubeDecode.string(at: ["text", "content"], in: $0) }
+        if header["actions"]?.contains("deletePlaylistEndpoint") == true { access.isEditable = true }
         if access.isEditable {
+            let words = header.at("metadata", "contentMetadataViewModel", "metadataRows").elements
+                .flatMap { $0["metadataParts"].elements }.compactMap { $0.at("text", "content")?.string }
             access.privacy = YouTubePlaylistPrivacy.allCases.first { privacy in
                 words.contains { $0.caseInsensitiveCompare(privacy.title) == .orderedSame }
             }
         }
-        access.description = InnerTubeDecode.string(
-            at: ["description", "descriptionPreviewViewModel", "description", "content"], in: header
-        ).flatMap { $0.isEmpty ? nil : $0 }
-
-        guard let actions = header["actions"] else { return access }
-        walk(actions) { renderer, key in
-            guard key == "toggleButtonViewModel", access.isSaved == nil,
-                  let onTap = InnerTubeDecode.dict(
-                      at: ["defaultButtonViewModel", "buttonViewModel", "onTap", "innertubeCommand"], in: renderer
-                  ),
-                  InnerTubeDecode.dict(at: ["likeEndpoint", "target"], in: onTap)?["playlistId"] != nil
-            else { return }
-            access.isSaved = renderer["isToggled"] as? Bool ?? false
-        }
+        access.description = header.at("description", "descriptionPreviewViewModel", "description", "content")?
+            .string.flatMap { $0.isEmpty ? nil : $0 }
+        access.isSaved = header["actions"]?.first("toggleButtonViewModel") {
+            $0.at("defaultButtonViewModel", "buttonViewModel", "onTap", "innertubeCommand", "likeEndpoint", "target", "playlistId") != nil
+        }.map { $0["isToggled"]?.bool ?? false }
         return access
     }
 
     /// Each listed video's `setVideoId`, its entry's id in the playlist, keyed by video id
-    static func setVideoIds(in json: [String: Any]) -> [String: String] {
+    static func setVideoIds(in page: JSONNode) -> [String: String] {
         var ids: [String: String] = [:]
-        walk(json) { renderer, key in
-            guard key == "playlistVideoRenderer",
-                  let videoId = renderer["videoId"] as? String,
-                  let setVideoId = renderer["setVideoId"] as? String, !setVideoId.isEmpty,
-                  ids[videoId] == nil else { return }
-            ids[videoId] = setVideoId
+        page.forEach(["playlistVideoRenderer"]) { row, _ in
+            if let videoId = row["videoId"]?.string, ids[videoId] == nil,
+               let setVideoId = row["setVideoId"]?.string, !setVideoId.isEmpty { ids[videoId] = setVideoId }
+            return true
         }
         return ids
     }

@@ -21,13 +21,13 @@ public extension InnerTubeClient {
         var token: String?
         var seenTokens = Set<String>()
         repeat {
-            let json = if let token {
-                try await browse(continuation: token, client: .webRemix)
+            let page = if let token {
+                try await browseNode(continuation: token, client: .webRemix)
             } else {
-                try await browse(browseId: MusicUploads.songsBrowseId, client: .webRemix)
+                try await browseNode(browseId: MusicUploads.songsBrowseId, client: .webRemix)
             }
-            songs += UploadedLibraryParser.songs(in: json)
-            token = UploadedLibraryParser.continuationToken(in: json)
+            songs += UploadedLibraryParser.songs(in: page)
+            token = UploadedLibraryParser.continuationToken(in: page)
             if let token, !seenTokens.insert(token).inserted {
                 throw InnerTubeError.truncatedResponse("uploads: repeated continuation token")
             }
@@ -66,6 +66,9 @@ public extension InnerTubeClient {
         guard let uploadURL = MusicUploads.validatedUploadURL(location) else { throw MusicUploadError.invalidUploadURL }
 
         let finalize = RequestBuilder.buildUploadFinalizeRequest(uploadURL: uploadURL, config: config, auth: auth)
+        // The song lands in the uploads
+        forgetRunningReads()
+        defer { forgetRunningReads() }
         let (_, response) = try await session.upload(for: finalize, fromFile: fileURL)
         absorbRotatedCookies(for: finalize)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

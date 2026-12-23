@@ -10,16 +10,11 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 @Suite("YouTube watch details")
 struct YouTubeWatchDetailsTests {
     // "🎉" is two UTF-16 units, so the link offsets below only line up when
     // they're treated as UTF-16 (as YouTube sends them), not as characters.
-    private let nextJSON = jsonObject(#"""
+    private let nextJSON = jsonNode(#"""
     {
       "contents": { "twoColumnWatchNextResults": { "results": { "results": { "contents": [
         { "videoPrimaryInfoRenderer": {
@@ -79,7 +74,7 @@ struct YouTubeWatchDetailsTests {
 
     @Test("legacy description runs and the panel publish date are used as fallbacks")
     func legacyFallbacks() throws {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         {
           "videoSecondaryInfoRenderer": {
             "description": { "runs": [
@@ -105,7 +100,7 @@ struct YouTubeWatchDetailsTests {
 
     @Test("panel description is used when the secondary renderer has none")
     func panelDescription() throws {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "expandableVideoDescriptionBodyRenderer": {
             "attributedDescriptionBodyText": { "content": "From the panel" } } }
         """#)
@@ -116,7 +111,7 @@ struct YouTubeWatchDetailsTests {
 
     @Test("details are nil when the response has none")
     func noDetails() {
-        let json = jsonObject(#"{ "contents": {} }"#)
+        let json = jsonNode(#"{ "contents": {} }"#)
         #expect(YouTubeWatchParser.details(in: json) == nil)
     }
 

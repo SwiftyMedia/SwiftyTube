@@ -10,11 +10,11 @@ import Foundation
 // The bell: inbox, unread count, read marks; needs a signed-in WEB client, parsed by `YouTubeNotificationsParser`
 public extension InnerTubeClient {
     /// The inbox as youtube.com's bell loads it, the `FEnotifications_inbox` browse page. Pass a page's `continuation` for older ones
-    func notificationMenu(
+    func notificationMenuNode(
         continuation: String? = nil,
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil
-    ) async throws -> [String: Any] {
+    ) async throws -> JSONNode {
         let client = client ?? .web
         var body: [String: Any] = ["context": contextDict(client: client, locale: locale)]
         if let continuation {
@@ -22,17 +22,34 @@ public extension InnerTubeClient {
         } else {
             body["browseId"] = "FEnotifications_inbox"
         }
-        return try await post(endpoint: "browse", body: body, client: client)
+        return try await postNode(endpoint: "browse", body: body, client: client)
+    }
+
+    @available(*, deprecated, renamed: "notificationMenuNode")
+    func notificationMenu(
+        continuation: String? = nil,
+        client: YouTubeClient? = nil,
+        locale: YouTubeLocale? = nil
+    ) async throws -> [String: Any] {
+        try await notificationMenuNode(continuation: continuation, client: client, locale: locale).dictionary ?? [:]
     }
 
     /// How many notifications are new since the inbox was last opened
+    func unseenNotificationCountNode(
+        client: YouTubeClient? = nil,
+        locale: YouTubeLocale? = nil
+    ) async throws -> JSONNode {
+        let client = client ?? .web
+        let body: [String: Any] = ["context": contextDict(client: client, locale: locale)]
+        return try await postNode(endpoint: "notification/get_unseen_count", body: body, client: client)
+    }
+
+    @available(*, deprecated, renamed: "unseenNotificationCountNode")
     func unseenNotificationCount(
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil
     ) async throws -> [String: Any] {
-        let client = client ?? .web
-        let body: [String: Any] = ["context": contextDict(client: client, locale: locale)]
-        return try await post(endpoint: "notification/get_unseen_count", body: body, client: client)
+        try await unseenNotificationCountNode(client: client, locale: locale).dictionary ?? [:]
     }
 
     /// "Turn off all from …" in a notification's menu: stops that channel's (or that kind of) notifications

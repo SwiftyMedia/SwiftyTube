@@ -42,7 +42,7 @@ private let songRow = #"""
 struct YouTubeMusicExploreParserTests {
     @Test("Moods carousel yields mood tiles with category params")
     func moods() {
-        let sections = YouTubeMusicExploreParser.sections(in: explorePage(#"""
+        let sections = YouTubeMusicExploreParser.sections(in: .converted(explorePage(#"""
         { "musicCarouselShelfRenderer": {
           "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{
             "text": "Moods & genres",
@@ -60,7 +60,7 @@ struct YouTubeMusicExploreParserTests {
             { "musicNavigationButtonRenderer": {} }
           ]
         } }
-        """#))
+        """#)))
         #expect(sections == [YouTubeMusicExploreSection(
             title: "Moods & genres",
             kind: .moods,
@@ -70,7 +70,7 @@ struct YouTubeMusicExploreParserTests {
 
     @Test("Carousels render as cards unless chart, video or song-only shelves")
     func carouselKinds() {
-        let sections = YouTubeMusicExploreParser.sections(in: explorePage(#"""
+        let sections = YouTubeMusicExploreParser.sections(in: .converted(explorePage(#"""
         { "musicCarouselShelfRenderer": {
           "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "New albums" }] } } },
           "contents": [\#(albumCard)]
@@ -90,14 +90,14 @@ struct YouTubeMusicExploreParserTests {
           "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Dropped" }] } } },
           "contents": [{ "musicTwoRowItemRenderer": { "title": { "runs": [{ "text": "No endpoint" }] } } }]
         } }
-        """#))
+        """#)))
         #expect(sections.map(\.title) == ["New albums", "Top charts", "Trending"])
         #expect(sections.map(\.kind) == [.cards, .rows, .rows])
     }
 
     @Test("Shelf, immersive and grid sections get their fixed titles")
     func otherShelves() {
-        let sections = YouTubeMusicExploreParser.sections(in: explorePage(#"""
+        let sections = YouTubeMusicExploreParser.sections(in: .converted(explorePage(#"""
         { "musicShelfRenderer": { "contents": [\#(songRow)] } },
         { "musicShelfRenderer": {
           "header": { "musicShelfHeaderRenderer": { "title": { "runs": [{ "text": "Top songs" }] } } },
@@ -106,24 +106,24 @@ struct YouTubeMusicExploreParserTests {
         { "musicImmersiveCarouselShelfRenderer": { "contents": [\#(albumCard)] } },
         { "gridRenderer": { "items": [\#(albumCard)] } },
         { "gridRenderer": { "items": [] } }
-        """#))
+        """#)))
         #expect(sections.map(\.title) == ["Songs", "Top songs", "Featured", "More"])
         #expect(sections.map(\.kind) == [.rows, .rows, .cards, .cards])
     }
 
     @Test("Responses without a section list yield no sections")
     func missingSectionList() {
-        #expect(YouTubeMusicExploreParser.sections(in: [:]).isEmpty)
+        #expect(YouTubeMusicExploreParser.sections(in: .empty).isEmpty)
     }
 
     @Test("Shelf rows nested in its contents renderer keep the section")
     func nestedShelfRows() {
-        let sections = YouTubeMusicExploreParser.sections(in: explorePage(#"""
+        let sections = YouTubeMusicExploreParser.sections(in: .converted(explorePage(#"""
         { "musicShelfRenderer": {
           "title": { "runs": [{ "text": "Trending" }] },
           "content": { "musicShelfContentsRenderer": { "contents": [\#(songRow)] } }
         } }
-        """#))
+        """#)))
         #expect(sections.map(\.title) == ["Trending"])
         #expect(sections.first?.items.count == 1)
     }

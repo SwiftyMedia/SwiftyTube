@@ -198,7 +198,7 @@ struct CommentsParserTests {
 
     @Test("Comments header exposes createCommentParams when signed in")
     func createCommentParams() {
-        let page = CommentsParser.parseCommentsPage(headerJSON)
+        let page = CommentsParser.parseCommentsPage(.converted(headerJSON))
         #expect(page.createCommentParams == "EgtPMURhYmVNUno1SSoCCABQB-gCAagDAA%3D%3D")
         #expect(page.totalCountText == "2,661")
         #expect(page.items.isEmpty)
@@ -206,7 +206,7 @@ struct CommentsParserTests {
 
     @Test("Signed-out header carries no createCommentParams")
     func signedOutCreateParams() {
-        let page = CommentsParser.parseCommentsPage(signedOutHeaderJSON)
+        let page = CommentsParser.parseCommentsPage(.converted(signedOutHeaderJSON))
         #expect(page.createCommentParams == nil)
     }
 
@@ -301,7 +301,7 @@ struct CommentsParserTests {
 
     @Test("Own comment exposes a delete token from its menu")
     func deleteToken() {
-        let parsed = CommentsParser.parseCommentsPage(page(withSurface: ownDeleteMenu))
+        let parsed = CommentsParser.parseCommentsPage(.converted(page(withSurface: ownDeleteMenu)))
         #expect(parsed.items.count == 1)
         #expect(parsed.items[0].deleteAction == "DELETE_TOKEN_9")
         #expect(parsed.items[0].likeAction == "LIKE_TOKEN_9")
@@ -309,25 +309,25 @@ struct CommentsParserTests {
 
     @Test("Delete behind a confirm dialog still yields the token")
     func deleteTokenBehindConfirmDialog() {
-        let parsed = CommentsParser.parseCommentsPage(page(withSurface: confirmDialogDeleteMenu))
+        let parsed = CommentsParser.parseCommentsPage(.converted(page(withSurface: confirmDialogDeleteMenu)))
         #expect(parsed.items[0].deleteAction == "DELETE_TOKEN_CD")
     }
 
     @Test("Edit item yields updateCommentParams alongside the delete token")
     func editParamsFromMenu() {
-        let parsed = CommentsParser.parseCommentsPage(page(withSurface: confirmDialogDeleteMenu))
+        let parsed = CommentsParser.parseCommentsPage(.converted(page(withSurface: confirmDialogDeleteMenu)))
         #expect(parsed.items[0].editParams == "EDIT_PARAMS_CD")
     }
 
     @Test("Other people's menus (Report only) carry no edit params")
     func reportOnlyMenuHasNoEditParams() {
-        let parsed = CommentsParser.parseCommentsPage(page(withSurface: reportOnlyMenu))
+        let parsed = CommentsParser.parseCommentsPage(.converted(page(withSurface: reportOnlyMenu)))
         #expect(parsed.items[0].editParams == nil)
     }
 
     @Test("Other people's menus (Report only) carry no delete token")
     func reportOnlyMenuHasNoDeleteToken() {
-        let parsed = CommentsParser.parseCommentsPage(page(withSurface: reportOnlyMenu))
+        let parsed = CommentsParser.parseCommentsPage(.converted(page(withSurface: reportOnlyMenu)))
         #expect(parsed.items[0].deleteAction == nil)
     }
 
@@ -341,7 +341,7 @@ struct CommentsParserTests {
           }}
         ]}}}}}
         """#
-        let parsed = CommentsParser.parseCommentsPage(page(withSurface: surface))
+        let parsed = CommentsParser.parseCommentsPage(.converted(page(withSurface: surface)))
         #expect(parsed.items[0].deleteAction == "DELETE_TOKEN_U")
     }
 
@@ -356,7 +356,7 @@ struct CommentsParserTests {
         ]}},
         """#
         let parsed = CommentsParser.parseCommentsPage(
-            page(withSurface: #""isEngagementToolbar": true"#, entityExtra: entityExtra)
+            .converted(page(withSurface: #""isEngagementToolbar": true"#, entityExtra: entityExtra))
         )
         #expect(parsed.items[0].deleteAction == "DELETE_TOKEN_E")
     }
@@ -370,13 +370,13 @@ struct CommentsParserTests {
             "url": "/@somehandle"
         }}}}
         """#
-        let parsed = CommentsParser.parseCommentsPage(page(withSurface: ownDeleteMenu, author: author))
+        let parsed = CommentsParser.parseCommentsPage(.converted(page(withSurface: ownDeleteMenu, author: author)))
         #expect(parsed.items[0].author.channelURL?.hasSuffix("/channel/UCfakes0123456789abcdef") == true)
     }
 
     @Test("Signed-in thread exposes all four action tokens")
     func signedInTokens() {
-        let page = CommentsParser.parseCommentsPage(signedInJSON)
+        let page = CommentsParser.parseCommentsPage(.converted(signedInJSON))
         #expect(page.items.count == 1)
         let comment = page.items[0]
         #expect(comment.id == "UgwIN0000000000000001")
@@ -396,7 +396,7 @@ struct CommentsParserTests {
 
     @Test("Signed-out toolbar carries no action tokens")
     func signedOutTokens() {
-        let page = CommentsParser.parseCommentsPage(signedOutJSON)
+        let page = CommentsParser.parseCommentsPage(.converted(signedOutJSON))
         #expect(page.items.count == 1)
         let comment = page.items[0]
         #expect(comment.likeAction == nil)
@@ -409,7 +409,7 @@ struct CommentsParserTests {
 
     @Test("Liked reply reports liked state, liked count, and its tokens")
     func likedReply() {
-        let page = CommentsParser.parseRepliesPage(signedInRepliesJSON)
+        let page = CommentsParser.parseRepliesPage(.converted(signedInRepliesJSON))
         #expect(page.items.count == 1)
         let reply = page.items[0]
         #expect(reply.id == "UgwREP000000000000001")

@@ -32,7 +32,7 @@ struct YouTubeAccountLiveTests {
     @Test("Authenticated YouTube Music home returns contents")
     func home() async throws {
         let (client, _) = try await session()
-        let json = try await client.browse(browseId: "FEmusic_home")
+        let json = try await client.browseNode(browseId: "FEmusic_home")
         #expect(json["contents"] != nil)
     }
 
@@ -74,7 +74,7 @@ struct YouTubeAccountLiveTests {
 
         // The library shelf is authoritative for membership; the show header
         // tells us whether we need to restore the original state.
-        let beforeJSON = try await client.browse(browseId: showId)
+        let beforeJSON = try await client.browseNode(browseId: showId)
         let wasSubscribed: Bool
         if let headerState = Self.headerIsSubscribed(beforeJSON) {
             wasSubscribed = headerState
@@ -135,9 +135,9 @@ struct YouTubeAccountLiveTests {
     /// `toggleButtonRenderer.isToggled` (header save button) or the matching
     /// menu toggle. Returns nil when the response carries no subscription
     /// signal at all.
-    private static func headerIsSubscribed(_ value: Any) -> Bool? {
+    private static func headerIsSubscribed(_ page: JSONNode) -> Bool? {
         var found: Bool?
-        var stack: [Any] = [value]
+        var stack: [Any] = [page.dictionary ?? [:]]
         while let node = stack.popLast() {
             if let dict = node as? [String: Any] {
                 if let toggle = dict["toggleButtonRenderer"] as? [String: Any],
@@ -200,7 +200,7 @@ extension YouTubeAccountLiveTests {
     func musicQueue() async throws {
         let (client, _) = try await session()
         // get_queue needs a playlist/radio context — videoId alone 400s.
-        let json = try await client.musicQueue(
+        let json = try await client.musicQueueNode(
             videoId: "14yCOYIHTBY", playlistId: "RD14yCOYIHTBY", client: .webRemix
         )
         let queue = YouTubeMusicQueueParser.queue(in: json)
@@ -211,7 +211,7 @@ extension YouTubeAccountLiveTests {
     @Test("music/get_search_suggestions returns rows")
     func musicSuggestions() async throws {
         let (client, _) = try await session()
-        let json = try await client.musicSearchSuggestions(query: "daft", client: .webRemix)
+        let json = try await client.musicSearchSuggestionsNode(query: "daft", client: .webRemix)
         let suggestions = YouTubeMusicSearchParser.suggestions(in: json)
         print("suggestions=\(suggestions.count)")
         #expect(!suggestions.isEmpty)
@@ -221,7 +221,7 @@ extension YouTubeAccountLiveTests {
     @Test("Filtered music search (songs) returns shelf rows")
     func musicFilteredSearch() async throws {
         let (client, _) = try await session()
-        let json = try await client.musicSearch(
+        let json = try await client.musicSearchNode(
             query: "daft punk", filter: .songs, client: .webRemix
         )
         let shelves = YouTubeMusicShelfParser.songShelves(in: json)

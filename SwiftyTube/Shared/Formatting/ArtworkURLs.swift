@@ -16,11 +16,16 @@ public enum ArtworkURLs: Sendable {
 
     /// Rewrites a `w<N>-h<N>` thumbnail URL to the requested square size.
     public static func sized(_ url: String?, width: Int, height: Int) -> String? {
-        url?.replacingOccurrences(
-            of: #"w\d+-h\d+"#,
-            with: "w\(width)-h\(height)",
-            options: .regularExpression
-        )
+        url.map { resized($0, width: width, height: height) ?? $0 }
+    }
+
+    private static let size = try? NSRegularExpression(pattern: #"w\d+-h\d+"#)
+
+    /// Nil when the URL names no size
+    private static func resized(_ url: String, width: Int, height: Int) -> String? {
+        let whole = NSRange(url.startIndex..., in: url)
+        guard let size, size.firstMatch(in: url, range: whole) != nil else { return nil }
+        return size.stringByReplacingMatches(in: url, range: whole, withTemplate: "w\(width)-h\(height)")
     }
 
     // MARK: - Size ladder
@@ -44,19 +49,10 @@ public enum ArtworkURLs: Sendable {
     // MARK: - CDN upgrade
 
     public static func artwork(_ url: String?, at px: Int) -> String? {
-        guard var url = url, !url.isEmpty else { return nil }
-        url = url.replacingOccurrences(of: "(?<=[sh]\\d+)-c", with: "", options: .regularExpression)
+        guard let url, !url.isEmpty else { return nil }
         guard url.contains("googleusercontent.com") || url.contains("ggpht.com") else { return url }
-        if url.range(of: #"w\d+-h\d+"#, options: .regularExpression) != nil {
-            url = url.replacingOccurrences(
-                of: #"w\d+-h\d+"#,
-                with: "w\(px)-h\(px)",
-                options: .regularExpression
-            )
-        } else if let base = url.split(separator: "=").first {
-            url = String(base) + "=w\(px)-h\(px)"
-        }
-        return url
+        if let resized = resized(url, width: px, height: px) { return resized }
+        return url.split(separator: "=").first.map { "\($0)=w\(px)-h\(px)" } ?? url
     }
 
     /// Convenience: artwork at the player rung

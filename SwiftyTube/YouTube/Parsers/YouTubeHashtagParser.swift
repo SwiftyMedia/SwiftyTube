@@ -29,34 +29,26 @@ public enum YouTubeHashtagParser: Sendable {
     public static let browseId = "FEhashtag"
 
     /// The `FEhashtag` params from a `navigation/resolve_url` response
-    public static func browseParams(inResolved json: [String: Any]) -> String? {
-        guard InnerTubeDecode.string(at: ["endpoint", "browseEndpoint", "browseId"], in: json) == browseId else { return nil }
-        return InnerTubeDecode.string(at: ["endpoint", "browseEndpoint", "params"], in: json)
+    public static func browseParams(inResolved json: JSONNode) -> String? {
+        let endpoint = json.at("endpoint", "browseEndpoint")
+        return endpoint?["browseId"]?.string == browseId ? endpoint?["params"]?.string : nil
     }
 
     /// The page's header and first videos; `tag` names it when the header is missing
-    public static func page(in json: [String: Any], tag: String) -> YouTubeHashtagPage {
-        let header = json["header"] as? [String: Any] ?? [:]
-        let title = (InnerTubeDecode.string(at: ["pageHeaderRenderer", "pageTitle"], in: header))
-            ?? InnerTubeDecode.runsTextTolerant(InnerTubeDecode.value(at: ["hashtagHeaderRenderer", "hashtag"], in: header))
-            ?? "#\(tag)"
+    public static func page(in page: JSONNode, tag: String) -> YouTubeHashtagPage {
+        let header = page["header"], older = header?["hashtagHeaderRenderer"]
         return YouTubeHashtagPage(
-            title: title,
-            statsText: statsText(in: header),
-            videos: YouTubeFeedParser.videos(in: json),
-            continuation: YouTubeFeedParser.continuation(in: json)
+            title: header?.at("pageHeaderRenderer", "pageTitle")?.string ?? older?["hashtag"]?.text ?? "#\(tag)",
+            statsText: header.flatMap(statsText) ?? older?["hashtagInfoText"]?.text,
+            videos: YouTubeFeedParser.videos(in: page),
+            continuation: YouTubeFeedParser.continuation(in: page)
         )
     }
 
-    private static func statsText(in header: [String: Any]) -> String? {
-        let rows = InnerTubeDecode.value(
-            at: ["pageHeaderRenderer", "content", "pageHeaderViewModel", "metadata", "contentMetadataViewModel", "metadataRows"],
-            in: header
-        ) as? [[String: Any]] ?? []
-        let parts = rows
-            .flatMap { $0["metadataParts"] as? [[String: Any]] ?? [] }
-            .compactMap { InnerTubeDecode.string(at: ["text", "content"], in: $0) }
-        if !parts.isEmpty { return parts.joined(separator: " • ") }
-        return InnerTubeDecode.runsTextTolerant(InnerTubeDecode.value(at: ["hashtagHeaderRenderer", "hashtagInfoText"], in: header))
+    private static func statsText(in header: JSONNode) -> String? {
+        let parts = header
+            .at("pageHeaderRenderer", "content", "pageHeaderViewModel", "metadata", "contentMetadataViewModel", "metadataRows")
+            .elements.flatMap { $0["metadataParts"].elements }.compactMap { $0.at("text", "content")?.string }
+        return parts.isEmpty ? nil : parts.joined(separator: " • ")
     }
 }

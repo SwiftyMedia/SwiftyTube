@@ -44,47 +44,31 @@ public struct YouTubeMusicHistoryPage: Sendable, Hashable {
 
 /// Parsers for the `FEmusic_history` browse response.
 public enum YouTubeMusicHistoryParser: Sendable {
-    public static func page(in json: [String: Any]) -> YouTubeMusicHistoryPage {
+    public static func page(in page: JSONNode) -> YouTubeMusicHistoryPage {
         var sections: [YouTubeMusicHistorySection] = []
-        YouTubeFeedParser.walk(json) { shelf, key in
-            guard key == "musicShelfRenderer",
-                  let title = shelfTitle(shelf) else { return }
-            var items: [YouTubeMusicHistoryItem] = []
-            for entry in (shelf["contents"] as? [[String: Any]]) ?? [] {
-                guard let song = LibraryBrowseParser.parseSong(entry) else { continue }
-                let renderer = entry["musicResponsiveListItemRenderer"] as? [String: Any] ?? [:]
-                items.append(YouTubeMusicHistoryItem(song: song, removeToken: removeToken(in: renderer)))
+        page.forEach(["musicShelfRenderer"]) { shelf, _ in
+            guard let title = shelf["title"]?.text else { return true }
+            let items = shelf["contents"].elements.compactMap { row in
+                LibraryBrowseParser.parseSong(row).map {
+                    YouTubeMusicHistoryItem(song: $0, removeToken: row["musicResponsiveListItemRenderer"].flatMap(removeToken))
+                }
             }
-            if !items.isEmpty {
-                sections.append(YouTubeMusicHistorySection(title: title, items: items))
-            }
+            if !items.isEmpty { sections.append(YouTubeMusicHistorySection(title: title, items: items)) }
+            return true
         }
         return YouTubeMusicHistoryPage(
             sections: sections,
-            continuation: LibraryBrowseParser.extractContinuationToken(from: json)
+            continuation: LibraryBrowseParser.extractContinuationToken(from: page)
         )
     }
 
-    private static func shelfTitle(_ shelf: [String: Any]) -> String? {
-        guard let title = shelf["title"] as? [String: Any] else { return nil }
-        if let text = title["simpleText"] as? String, !text.isEmpty { return text }
-        let runs = (title["runs"] as? [[String: Any]]) ?? []
-        let joined = runs.compactMap { $0["text"] as? String }.joined()
-        return joined.isEmpty ? nil : joined
-    }
-
-    /// Row menu is `menu.menuRenderer.items[]`; the "Remove from history"
-    /// `menuServiceItemRenderer` carries a `feedbackEndpoint` token.
-    static func removeToken(in renderer: [String: Any]) -> String? {
-        let menu = InnerTubeDecode.dict(at: ["menu", "menuRenderer"], in: renderer)
-        for entry in (menu?["items"] as? [[String: Any]]) ?? [] {
-            guard let item = entry["menuServiceItemRenderer"] as? [String: Any],
-                  let runs = InnerTubeDecode.dict(at: ["text"], in: item)?["runs"] as? [[String: Any]] else { continue }
-            let label = runs.compactMap { $0["text"] as? String }.joined()
-            guard label.localizedCaseInsensitiveContains("remove"),
+    /// The feedback token of the row menu's "Remove from history"
+    static func removeToken(in row: JSONNode) -> String? {
+        for entry in row.at("menu", "menuRenderer", "items").elements {
+            guard let item = entry["menuServiceItemRenderer"], let label = item["text"]?.text,
+                  label.localizedCaseInsensitiveContains("remove"),
                   label.localizedCaseInsensitiveContains("history") else { continue }
-            return InnerTubeDecode.string(
-                at: ["serviceEndpoint", "feedbackEndpoint", "feedbackToken"], in: item)
+            return item.at("serviceEndpoint", "feedbackEndpoint", "feedbackToken")?.string
         }
         return nil
     }

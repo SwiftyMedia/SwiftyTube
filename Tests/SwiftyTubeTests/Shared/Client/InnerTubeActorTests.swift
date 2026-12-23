@@ -46,8 +46,8 @@ private final class StubLargeResponse: URLProtocol, @unchecked Sendable {
 
 @Suite("InnerTubeClient actor")
 struct InnerTubeActorTests {
-    @Test("Parsing a large response does not hold up other calls on the client")
-    func parsingStaysOffTheActor() async throws {
+    @Test("Parsing a large response does not hold up other calls on the client", arguments: [false, true])
+    func parsingStaysOffTheActor(asNode: Bool) async throws {
         let innerTube = InnerTubeClient(config: .music, auth: .guest, protocolClasses: [StubLargeResponse.self])
         _ = StubLargeResponse.body
         let clock = ContinuousClock()
@@ -55,6 +55,10 @@ struct InnerTubeActorTests {
         let done = OSAllocatedUnfairLock(initialState: false)
         let browse = Task { () throws -> Int in
             defer { done.withLock { $0 = true } }
+            if asNode {
+                let page = try await innerTube.browseNode(browseId: "FEmusic_home")
+                return page["contents"].elements.reduce(0) { count, _ in count + 1 }
+            }
             let json = try await innerTube.browse(browseId: "FEmusic_home")
             return (json["contents"] as? [Any])?.count ?? -1
         }

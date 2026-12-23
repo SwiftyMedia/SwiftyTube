@@ -10,11 +10,6 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 @Suite("YouTube search")
 struct YouTubeSearchParserTests {
     @Test("one option encodes to the same params as its single filter")
@@ -46,7 +41,7 @@ struct YouTubeSearchParserTests {
 
     @Test("results keep YouTube's order: channel, shelves, Shorts grid, videos, playlists")
     func mixedItems() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "contents": { "twoColumnSearchResultsRenderer": { "primaryContents": { "sectionListRenderer": { "contents": [
           { "itemSectionRenderer": { "contents": [
             { "channelRenderer": {
@@ -116,7 +111,7 @@ struct YouTubeSearchParserTests {
 
     @Test("continuation pages read the appended item section")
     func continuationItems() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "onResponseReceivedCommands": [ { "appendContinuationItemsAction": { "continuationItems": [
             { "itemSectionRenderer": { "contents": [
               { "videoRenderer": { "videoId": "c1", "title": { "runs": [ { "text": "One" } ] } } },
@@ -136,7 +131,7 @@ struct YouTubeSearchParserTests {
 
     @Test("a corrected search names both queries")
     func showingResultsFor() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "contents": { "twoColumnSearchResultsRenderer": { "primaryContents": { "sectionListRenderer": { "contents": [
           { "itemSectionRenderer": { "contents": [
             { "showingResultsForRenderer": {
@@ -159,7 +154,7 @@ struct YouTubeSearchParserTests {
 
     @Test("a suggested correction keeps the results for the typed query")
     func didYouMean() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "contents": { "itemSectionRenderer": { "contents": [
             { "didYouMeanRenderer": {
                 "didYouMean": { "runs": [ { "text": "Did you mean: " } ] },

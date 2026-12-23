@@ -54,7 +54,7 @@ struct YouTubeMusicAlbumParserTests {
           "microformat": { "microformatDataRenderer": { "urlCanonical": "https://music.youtube.com/playlist?list=OLAK5uy_album" } }
         }
         """#)
-        let page = YouTubeMusicAlbumParser.page(in: json)
+        let page = YouTubeMusicAlbumParser.page(in: .converted(json))
         #expect(page.title == "Great Album")
         #expect(page.artists == [ArtistCredit(name: "Band", browseId: "UCband")])
         #expect(page.year == 2021)
@@ -102,7 +102,7 @@ struct YouTubeMusicAlbumParserTests {
           ] } }
         } } }
         """#)
-        let songs = YouTubeMusicAlbumParser.page(in: json).songs
+        let songs = YouTubeMusicAlbumParser.page(in: .converted(json)).songs
         #expect(songs.first?.artists == [ArtistCredit(name: "Sewerperson", browseId: "UCsewer")])
         #expect(songs.first?.album == "protocol (feat. Jades)")
         #expect(songs.last?.artists == [ArtistCredit(name: "Guest", browseId: "UCguest")])
@@ -130,7 +130,7 @@ struct YouTubeMusicAlbumParserTests {
           } } } }] } }
         }
         """#)
-        let page = YouTubeMusicAlbumParser.page(in: json)
+        let page = YouTubeMusicAlbumParser.page(in: .converted(json))
         #expect(page.title == "Old Album")
         #expect(page.artists == [ArtistCredit(name: "Singer", browseId: "UCsinger")])
         #expect(page.year == nil)
@@ -162,7 +162,7 @@ struct YouTubeMusicAlbumParserTests {
           } }
         }
         """#)
-        let page = YouTubeMusicAlbumParser.page(in: json)
+        let page = YouTubeMusicAlbumParser.page(in: .converted(json))
         #expect(page.songs.map(\.videoId) == ["n1", "n2"])
         #expect(page.songCount == 1234)
     }
@@ -182,7 +182,7 @@ struct YouTubeMusicAlbumParserTests {
 
     @Test("Page without a header has no title and no tracks")
     func emptyPage() {
-        let page = YouTubeMusicAlbumParser.page(in: [:])
+        let page = YouTubeMusicAlbumParser.page(in: .empty)
         #expect(page.title == nil)
         #expect(page.songs.isEmpty)
         #expect(page.songCount == 0)
@@ -205,6 +205,6 @@ struct YouTubeMusicAlbumParserTests {
           } }
         }
         """#)
-        #expect(YouTubeMusicAlbumParser.page(in: json).songs.map(\.videoId) == ["w1", "w2"])
+        #expect(YouTubeMusicAlbumParser.page(in: .converted(json)).songs.map(\.videoId) == ["w1", "w2"])
     }
 }

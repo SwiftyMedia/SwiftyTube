@@ -50,7 +50,7 @@ struct YouTubeMusicPodcastParserTests {
           } }
         }
         """#)
-        let page = YouTubeMusicPodcastParser.page(in: json)
+        let page = YouTubeMusicPodcastParser.page(in: .converted(json))
         #expect(page.title == "The Show")
         #expect(page.author == "Host Network")
         #expect(page.descriptionText == "Full blurb")
@@ -87,7 +87,7 @@ struct YouTubeMusicPodcastParserTests {
           "microformat": { "microformatDataRenderer": { "description": "From the microformat" } }
         }
         """#)
-        let page = YouTubeMusicPodcastParser.page(in: json)
+        let page = YouTubeMusicPodcastParser.page(in: .converted(json))
         #expect(page.title == nil)
         #expect(page.descriptionText == "From the microformat")
         #expect(page.episodes.map(\.videoId) == ["ep2"])
@@ -109,7 +109,7 @@ struct YouTubeMusicPodcastParserTests {
           ] } }]
         } } } }] } } }
         """#)
-        let episode = YouTubeMusicPodcastParser.page(in: json).episodes.first
+        let episode = YouTubeMusicPodcastParser.page(in: .converted(json)).episodes.first
         #expect(episode?.duration == 3130)
         #expect(episode?.publishDate == "Mar 3, 2026")
     }
@@ -130,7 +130,7 @@ struct YouTubeMusicPodcastParserTests {
           ] } }
         } } }
         """#)
-        let episodes = YouTubeMusicPodcastParser.episodes(in: json)
+        let episodes = YouTubeMusicPodcastParser.episodes(in: .converted(json))
         #expect(episodes.map(\.videoId) == ["ep1", "ep4"])
         #expect(episodes.last?.title == "Row Episode")
         #expect(episodes.last?.thumbnailUrl == "row-art")
@@ -145,7 +145,7 @@ struct YouTubeMusicPodcastParserTests {
           "buttons": [{ "toggleButtonRenderer": { "isToggled": true } }]
         } } }
         """#)
-        let page = YouTubeMusicPodcastParser.page(in: json)
+        let page = YouTubeMusicPodcastParser.page(in: .converted(json))
         #expect(page.title == "Talk")
         #expect(page.author == "Podcaster")
         #expect(page.descriptionText == "Weekly conversations")
@@ -163,7 +163,7 @@ struct YouTubeMusicPodcastParserTests {
         } },
           "microformat": { "microformatDataRenderer": { "description": "Weekly conversations about history" } } }
         """#)
-        let page = YouTubeMusicPodcastParser.page(in: json)
+        let page = YouTubeMusicPodcastParser.page(in: .converted(json))
         #expect(page.author == "Host Network")
         #expect(page.descriptionText == "Weekly conversations about history")
     }
@@ -175,7 +175,7 @@ struct YouTubeMusicPodcastParserTests {
           { "musicShelfRenderer": { "contents": [], "continuations": [{ "nextContinuationData": { "continuation": "old-token" } }] } }
         ] } } } }] } } }
         """#)
-        #expect(YouTubeMusicPodcastParser.page(in: old).continuation == "old-token")
+        #expect(YouTubeMusicPodcastParser.page(in: .converted(old)).continuation == "old-token")
 
         let new = podcastJSON(#"""
         { "contents": { "twoColumnBrowseResultsRenderer": { "secondaryContents": { "sectionListRenderer": { "contents": [
@@ -184,7 +184,7 @@ struct YouTubeMusicPodcastParserTests {
           ] } }
         ] } } } } }
         """#)
-        #expect(YouTubeMusicPodcastParser.page(in: new).continuation == "new-token")
-        #expect(YouTubeMusicPodcastParser.page(in: [:]).continuation == nil)
+        #expect(YouTubeMusicPodcastParser.page(in: .converted(new)).continuation == "new-token")
+        #expect(YouTubeMusicPodcastParser.page(in: .empty).continuation == nil)
     }
 }

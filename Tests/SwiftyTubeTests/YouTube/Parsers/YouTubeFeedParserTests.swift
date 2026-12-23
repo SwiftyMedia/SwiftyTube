@@ -31,7 +31,7 @@ struct YouTubeFeedParserTests {
             "publishedTimeText": { "simpleText": "3 days ago" }
         } }
         """#)
-        let video = YouTubeFeedParser.videos(in: renderer).first
+        let video = YouTubeFeedParser.videos(in: .converted(renderer)).first
         #expect(video?.videoId == "abc")
         #expect(video?.title == "Hello World")
         #expect(video?.channelTitle == "Chan")
@@ -53,7 +53,7 @@ struct YouTubeFeedParserTests {
             }
         } }
         """#)
-        let video = YouTubeFeedParser.videos(in: renderer).first
+        let video = YouTubeFeedParser.videos(in: .converted(renderer)).first
         #expect(video?.channelAvatarURL == "https://yt3.ggpht.com/a=s68")
     }
 
@@ -70,7 +70,7 @@ struct YouTubeFeedParserTests {
             }
         } }
         """#)
-        let video = YouTubeFeedParser.videos(in: renderer).first
+        let video = YouTubeFeedParser.videos(in: .converted(renderer)).first
         #expect(video?.channelAvatarURL == "https://yt3.ggpht.com/search=s48")
     }
 
@@ -87,7 +87,7 @@ struct YouTubeFeedParserTests {
             ] } }
         } }
         """#)
-        let video = YouTubeFeedParser.videos(in: renderer).first
+        let video = YouTubeFeedParser.videos(in: .converted(renderer)).first
         #expect(video?.channelAvatarURL == "https://yt3.ggpht.com/stack=s48")
     }
 
@@ -97,7 +97,7 @@ struct YouTubeFeedParserTests {
         { "videoRenderer": { "videoId": "l1", "title": { "simpleText": "Live" },
             "lengthText": { "simpleText": "LIVE" } } }
         """#)
-        let video = YouTubeFeedParser.videos(in: renderer).first
+        let video = YouTubeFeedParser.videos(in: .converted(renderer)).first
         #expect(video?.isLive == true)
         #expect(video?.durationSeconds == nil)
     }
@@ -108,7 +108,7 @@ struct YouTubeFeedParserTests {
         { "reelItemRenderer": { "videoId": "s1", "headline": { "simpleText": "Short title" },
             "thumbnail": { "thumbnails": [] } } }
         """#)
-        let video = YouTubeFeedParser.videos(in: renderer).first
+        let video = YouTubeFeedParser.videos(in: .converted(renderer)).first
         #expect(video?.isShort == true)
         #expect(video?.title == "Short title")
     }
@@ -125,7 +125,7 @@ struct YouTubeFeedParserTests {
             "shortViewCountText": { "simpleText": "5 views" }
         } }
         """#)
-        let video = YouTubeFeedParser.videos(in: renderer).first
+        let video = YouTubeFeedParser.videos(in: .converted(renderer)).first
         #expect(video?.title == "Ctx")
         #expect(video?.channelId == "UC2")
         #expect(video?.durationSeconds == 180)
@@ -163,7 +163,7 @@ struct YouTubeFeedParserTests {
             } }
         } }
         """#)
-        let video = YouTubeFeedParser.videos(in: renderer).first
+        let video = YouTubeFeedParser.videos(in: .converted(renderer)).first
         #expect(video?.videoId == "lv1")
         #expect(video?.title == "Lockup title")
         #expect(video?.channelTitle == "ChanX")
@@ -188,8 +188,8 @@ struct YouTubeFeedParserTests {
             } } }
         } }
         """#)
-        #expect(YouTubeFeedParser.videos(in: renderer).isEmpty)
-        let playlist = YouTubeFeedParser.playlists(in: renderer).first
+        #expect(YouTubeFeedParser.videos(in: .converted(renderer)).isEmpty)
+        let playlist = YouTubeFeedParser.playlists(in: .converted(renderer)).first
         #expect(playlist?.playlistId == "PL1")
         #expect(playlist?.title == "My List")
         #expect(playlist?.thumbnailURL == "p")
@@ -210,7 +210,7 @@ struct YouTubeFeedParserTests {
             ] } } }
         } }
         """#)
-        let video = YouTubeFeedParser.videos(in: renderer).first
+        let video = YouTubeFeedParser.videos(in: .converted(renderer)).first
         #expect(video?.thumbnailURL == "video-thumbnail")
         #expect(video?.channelAvatarURL == "metadata-avatar")
     }
@@ -221,19 +221,19 @@ struct YouTubeFeedParserTests {
         { "x": { "continuationItemRenderer": {
             "continuationEndpoint": { "continuationCommand": { "token": "TOKEN" } } } } }
         """#)
-        #expect(YouTubeFeedParser.continuation(in: command) == "TOKEN")
+        #expect(YouTubeFeedParser.continuation(in: .converted(command)) == "TOKEN")
         let legacy = feedJSON(#"""
         { "x": { "continuations": [{ "nextContinuationData": { "continuation": "OLD" } }] } }
         """#)
-        #expect(YouTubeFeedParser.continuation(in: legacy) == "OLD")
+        #expect(YouTubeFeedParser.continuation(in: .converted(legacy)) == "OLD")
         let viewModel = feedJSON(#"""
         { "contents": [{ "continuationItemViewModel": {
             "trigger": "CONTINUATION_TRIGGER_ON_ITEM_SHOWN",
             "continuationCommand": { "innertubeCommand": {
                 "continuationCommand": { "token": "VM", "request": "CONTINUATION_REQUEST_TYPE_BROWSE" } } } } }] }
         """#)
-        #expect(YouTubeFeedParser.continuation(in: viewModel) == "VM")
-        #expect(YouTubeFeedParser.continuation(in: [:]) == nil)
+        #expect(YouTubeFeedParser.continuation(in: .converted(viewModel)) == "VM")
+        #expect(YouTubeFeedParser.continuation(in: .empty) == nil)
     }
 
     @Test("Playlist total comes from the sidebar, old header or page header")
@@ -242,11 +242,11 @@ struct YouTubeFeedParserTests {
         { "sidebar": { "playlistSidebarRenderer": { "items": [{ "playlistSidebarPrimaryInfoRenderer": {
             "stats": [{ "runs": [{ "text": "1,923" }, { "text": " videos" }] }, { "simpleText": "No views" }] } }] } } }
         """#)
-        #expect(YouTubeFeedParser.playlistVideoCount(in: sidebar) == 1923)
+        #expect(YouTubeFeedParser.playlistVideoCount(in: .converted(sidebar)) == 1923)
         let oldHeader = feedJSON(#"""
         { "header": { "playlistHeaderRenderer": { "numVideosText": { "runs": [{ "text": "5 videos" }] } } } }
         """#)
-        #expect(YouTubeFeedParser.playlistVideoCount(in: oldHeader) == 5)
+        #expect(YouTubeFeedParser.playlistVideoCount(in: .converted(oldHeader)) == 5)
         let pageHeader = feedJSON(#"""
         { "header": { "pageHeaderRenderer": { "content": { "pageHeaderViewModel": { "metadata": {
             "contentMetadataViewModel": { "metadataRows": [
@@ -255,8 +255,8 @@ struct YouTubeFeedParserTests {
                     { "text": { "content": "1,045,680,820 views" } }] }
             ] } } } } } } }
         """#)
-        #expect(YouTubeFeedParser.playlistVideoCount(in: pageHeader) == 182)
-        #expect(YouTubeFeedParser.playlistVideoCount(in: [:]) == nil)
+        #expect(YouTubeFeedParser.playlistVideoCount(in: .converted(pageHeader)) == 182)
+        #expect(YouTubeFeedParser.playlistVideoCount(in: .empty) == nil)
         #expect(YouTubeFeedParser.leadingCount(in: "No videos") == nil)
     }
 
@@ -266,7 +266,7 @@ struct YouTubeFeedParserTests {
         { "a": { "videoRenderer": { "videoId": "dup", "title": { "simpleText": "A" } } },
           "b": { "videoRenderer": { "videoId": "dup", "title": { "simpleText": "B" } } } }
         """#)
-        #expect(YouTubeFeedParser.videos(in: renderer).count == 1)
+        #expect(YouTubeFeedParser.videos(in: .converted(renderer)).count == 1)
     }
 
     @Test("Mixed search response splits by type")
@@ -279,7 +279,7 @@ struct YouTubeFeedParserTests {
             "playlistRenderer": { "playlistId": "PLp", "title": { "simpleText": "P" } }
           } }
         """#)
-        let results = YouTubeFeedParser.searchResults(in: renderer)
+        let results = YouTubeFeedParser.searchResults(in: .converted(renderer))
         #expect(results.videos.count == 1)
         #expect(results.channels.count == 1)
         #expect(results.playlists.count == 1)
@@ -298,7 +298,7 @@ struct YouTubeFeedParserTests {
             } }
         ] } }
         """#)
-        let shelves = YouTubeFeedParser.shelves(in: renderer)
+        let shelves = YouTubeFeedParser.shelves(in: .converted(renderer))
         #expect(shelves.count == 1)
         #expect(shelves.first?.title == "Trending")
         #expect(shelves.first?.videos.first?.videoId == "sv")
@@ -313,7 +313,7 @@ struct YouTubeFeedParserTests {
             } }
         ] } } }
         """#)
-        #expect(YouTubeFeedParser.searchResults(in: didYouMean).correctedQuery == "corrected term")
+        #expect(YouTubeFeedParser.searchResults(in: .converted(didYouMean)).correctedQuery == "corrected term")
 
         let showingFor = feedJSON(#"""
         { "contents": { "itemSectionRenderer": { "contents": [
@@ -322,12 +322,12 @@ struct YouTubeFeedParserTests {
             } }
         ] } } }
         """#)
-        #expect(YouTubeFeedParser.searchResults(in: showingFor).correctedQuery == "search instead")
+        #expect(YouTubeFeedParser.searchResults(in: .converted(showingFor)).correctedQuery == "search instead")
 
         let plain = feedJSON(#"""
         { "contents": {} }
         """#)
-        #expect(YouTubeFeedParser.searchResults(in: plain).correctedQuery == nil)
+        #expect(YouTubeFeedParser.searchResults(in: .converted(plain)).correctedQuery == nil)
     }
 
     @Test("shorts sequence parses embedded player responses")
@@ -354,7 +354,7 @@ struct YouTubeFeedParserTests {
         ],
         "continuationEndpoint": { "continuationCommand": { "token": "tok" } } }
         """#)
-        let page = YouTubeFeedParser.shortsSequence(in: json)
+        let page = YouTubeFeedParser.shortsSequence(in: .converted(json))
         #expect(page.videoIds == ["s1", "s2"])
         #expect(page.continuation == "tok")
         #expect(page.videos.count == 1)

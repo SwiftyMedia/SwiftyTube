@@ -57,7 +57,7 @@ struct ContextTimeZoneTests {
         let auth = AuthState(cookies: ["SAPISID": "stub"], sapisid: "stub")
         let innerTube = InnerTubeClient(config: config, auth: auth, protocolClasses: [StubCapture.self])
 
-        _ = try await innerTube.browse(
+        _ = try await innerTube.browseNode(
             browseId: YouTubeFeeds.playlistBrowseId("PL7Jmz7UMvd9E-E1ZXCe-SnYHBVCN1gvq1"),
             client: .web
         )

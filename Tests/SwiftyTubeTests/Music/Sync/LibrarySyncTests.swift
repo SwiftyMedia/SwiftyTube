@@ -76,11 +76,11 @@ struct LibraryBrowseParserTests {
             listItem(title: "Boards of Canada", subtitle: ["Artist"], browseId: "UCx"),
             listItem(title: "No Endpoint Row", subtitle: ["Artist"])
         ], token: "next-page")
-        let artists = LibraryBrowseParser.parseArtists(from: json)
+        let artists = LibraryBrowseParser.parseArtists(from: .converted(json))
         #expect(artists.count == 1)
         #expect(artists[0].browseId == "UCx")
         #expect(artists[0].name == "Boards of Canada")
-        #expect(LibraryBrowseParser.extractContinuationToken(from: json) == "next-page")
+        #expect(LibraryBrowseParser.extractContinuationToken(from: .converted(json)) == "next-page")
     }
 
     @Test("Playlists skip rows without browse id")
@@ -88,10 +88,10 @@ struct LibraryBrowseParserTests {
         let json = shelfResponse(items: [
             listItem(title: "Gym", subtitle: ["Playlist", "42"], browseId: "VLPL1")
         ])
-        let playlists = LibraryBrowseParser.parsePlaylists(from: json)
+        let playlists = LibraryBrowseParser.parsePlaylists(from: .converted(json))
         #expect(playlists.count == 1)
         #expect(playlists[0].songCount == 42)
-        #expect(LibraryBrowseParser.extractContinuationToken(from: json) == nil)
+        #expect(LibraryBrowseParser.extractContinuationToken(from: .converted(json)) == nil)
     }
 
     @Test("Song keeps title and first artist")
@@ -101,7 +101,7 @@ struct LibraryBrowseParserTests {
             subtitle: ["Boards of Canada", " • ", "The Campfire Headphase"],
             videoId: "abc123"
         )
-        let song = LibraryBrowseParser.parseSong(item)
+        let song = LibraryBrowseParser.parseSong(.converted(item))
         #expect(song?.videoId == "abc123")
         #expect(song?.title == "Dayvan Cowboy")
         #expect(song?.artists.first == "Boards of Canada")
@@ -114,7 +114,7 @@ struct LibraryBrowseParserTests {
             subtitle: ["TheFatRat", ", ", "NEFFEX", " • ", "2.3M views"],
             videoId: "def456"
         )
-        #expect(LibraryBrowseParser.parseSong(item)?.artists == ["TheFatRat", "NEFFEX"])
+        #expect(LibraryBrowseParser.parseSong(.converted(item))?.artists == ["TheFatRat", "NEFFEX"])
     }
 
     @Test("Albums and podcasts parse")
@@ -122,14 +122,14 @@ struct LibraryBrowseParserTests {
         let albumJson = shelfResponse(items: [
             listItem(title: "Geogaddi", subtitle: ["Album", "Boards of Canada"], browseId: "MPREb_x")
         ])
-        let albums = LibraryBrowseParser.parseAlbums(from: albumJson)
+        let albums = LibraryBrowseParser.parseAlbums(from: .converted(albumJson))
         #expect(albums.count == 1)
         #expect(albums[0].browseId == "MPREb_x")
 
         let podcastJson = shelfResponse(items: [
             listItem(title: "My Podcast", subtitle: ["Podcast"], browseId: "MPSP_x")
         ])
-        let podcasts = LibraryBrowseParser.parsePodcasts(from: podcastJson)
+        let podcasts = LibraryBrowseParser.parsePodcasts(from: .converted(podcastJson))
         #expect(podcasts.count == 1)
         #expect(podcasts[0].name == "My Podcast")
     }
@@ -144,7 +144,7 @@ struct LibraryBrowseParserTests {
             ]
         ]]]]
         let item = listItem(title: "Loved", subtitle: ["Artist"], videoId: "v1", menu: menu)
-        let song = LibraryBrowseParser.parseSong(item)
+        let song = LibraryBrowseParser.parseSong(.converted(item))
         #expect(song?.isLiked == true)
         #expect(song?.libraryAddToken == "add-tok")
         #expect(song?.libraryRemoveToken == "remove-tok")
@@ -156,15 +156,15 @@ struct BrowseLensTests {
     @Test("Sections and account runs")
     func sections() {
         let json = shelfResponse(items: [listItem(title: "A", browseId: "UC1")])
-        #expect(BrowseLens.browseSections(json)?.count == 1)
-        #expect(BrowseLens.firstBrowseSection(json) != nil)
-        #expect(BrowseLens.firstSectionItem(json) != nil)
+        #expect(BrowseLens.browseSections(.converted(json))?.count == 1)
+        #expect(BrowseLens.firstBrowseSection(.converted(json)) != nil)
+        #expect(BrowseLens.firstSectionItem(.converted(json)) != nil)
 
         let account: [String: Any] = ["header": ["musicAccountHeaderRenderer": [
             "accountName": ["runs": [["text": "Ada"]]]
         ]]]
-        #expect(BrowseLens.accountNameRuns(account)?.count == 1)
-        #expect(BrowseLens.accountNameRuns([:]) == nil)
+        #expect(BrowseLens.accountNameRuns(.converted(account))?.count == 1)
+        #expect(BrowseLens.accountNameRuns(.empty) == nil)
     }
 }
 
@@ -304,26 +304,26 @@ struct PlaylistContinuationTests {
     func firstPage() async {
         let json = playlistPage([track("v1"), track("v2"), continuationItem(token: "tok2")])
         let service = service()
-        let items = await service.extractPlaylistItems(from: json)
+        let items = await service.extractPlaylistItems(from: .converted(json))
         #expect(items?.count == 2)
-        #expect(await service.extractPlaylistContinuation(from: json) == "tok2")
+        #expect(await service.extractPlaylistContinuation(from: .converted(json)) == "tok2")
     }
 
     @Test("Later pages read rows and token from appendContinuationItemsAction")
     func laterPage() async {
         let json = actionPage([track("v101"), track("v102"), continuationItem(token: "tok3")])
         let service = service()
-        let items = await service.extractPlaylistItems(from: json)
+        let items = await service.extractPlaylistItems(from: .converted(json))
         #expect(items?.count == 2)
-        #expect(await service.extractPlaylistContinuation(from: json) == "tok3")
+        #expect(await service.extractPlaylistContinuation(from: .converted(json)) == "tok3")
     }
 
     @Test("Terminal page yields rows and no token")
     func terminalPage() async {
         let json = actionPage([track("v120")])
         let service = service()
-        #expect(await service.extractPlaylistItems(from: json)?.count == 1)
-        #expect(await service.extractPlaylistContinuation(from: json) == nil)
+        #expect(await service.extractPlaylistItems(from: .converted(json))?.count == 1)
+        #expect(await service.extractPlaylistContinuation(from: .converted(json)) == nil)
     }
 
     @Test("Shelf continuations array still wins")
@@ -333,14 +333,14 @@ struct PlaylistContinuationTests {
             continuations: [["nextContinuationData": ["continuation": "shelf-tok"]]]
         )
         let service = service()
-        #expect(await service.extractPlaylistContinuation(from: json) == "shelf-tok")
+        #expect(await service.extractPlaylistContinuation(from: .converted(json)) == "shelf-tok")
     }
 
     @Test("Unknown shape yields nothing")
     func unknown() async {
         let service = service()
-        #expect(await service.extractPlaylistItems(from: [:]) == nil)
-        #expect(await service.extractPlaylistContinuation(from: [:]) == nil)
+        #expect(await service.extractPlaylistItems(from: .empty) == nil)
+        #expect(await service.extractPlaylistContinuation(from: .empty) == nil)
     }
 
     private func singleColumnPlaylistPage(_ shelfContents: [[String: Any]]) -> [String: Any] {
@@ -356,7 +356,7 @@ struct PlaylistContinuationTests {
     func singleColumnPlaylist() async {
         let json = singleColumnPlaylistPage([track("v1"), track("v2")])
         let service = service()
-        let items = await service.extractPlaylistItems(from: json)
+        let items = await service.extractPlaylistItems(from: .converted(json))
         #expect(items?.count == 2)
     }
 
@@ -364,7 +364,7 @@ struct PlaylistContinuationTests {
     func emptyShelf() async {
         let json = singleColumnPlaylistPage([])
         let service = service()
-        let items = await service.extractPlaylistItems(from: json)
+        let items = await service.extractPlaylistItems(from: .converted(json))
         #expect(items != nil)
         #expect(items?.isEmpty == true)
     }
@@ -388,12 +388,12 @@ struct PlaylistContinuationTests {
     func signInPrompt() async {
         let json = guestSignInPage()
         let service = service()
-        #expect(await service.extractPlaylistItems(from: json) == nil)
-        #expect(PlaylistDetailService.signInPromptText(in: json) == "Looking for what you've liked?")
-        let detail = PlaylistDetailService.diagnoseNoShelf(in: json)
+        #expect(await service.extractPlaylistItems(from: .converted(json)) == nil)
+        #expect(PlaylistDetailService.signInPromptText(in: .converted(json)) == "Looking for what you've liked?")
+        let detail = PlaylistDetailService.diagnoseNoShelf(in: .converted(json))
         #expect(detail.contains("keys=contents"))
         #expect(detail.contains("signInMessage="))
-        #expect(PlaylistDetailService.signInPromptText(in: playlistPage([track("v1")])) == nil)
+        #expect(PlaylistDetailService.signInPromptText(in: .converted(playlistPage([track("v1")]))) == nil)
     }
 
     @Test("Browse id tolerates ids that already carry the VL prefix")
@@ -412,8 +412,8 @@ struct PlaylistContinuationTests {
         ]]
         let json = playlistPage([track("v1"), nested])
         let service = service()
-        #expect(await service.extractPlaylistItems(from: json)?.count == 1)
-        #expect(await service.extractPlaylistContinuation(from: json) == "exec-tok")
+        #expect(await service.extractPlaylistItems(from: .converted(json))?.count == 1)
+        #expect(await service.extractPlaylistContinuation(from: .converted(json)) == "exec-tok")
     }
 }
 
@@ -457,14 +457,14 @@ struct RegionalChartsTests {
             twoRowPlaylist(title: "Daily Top Music Videos - Japan", browseId: "VLPL-daily"),
             ["musicResponsiveListItemRenderer": ["flexColumns": []]]
         ])
-        let entries = RegionalCharts.playlistEntries(in: json)
+        let entries = RegionalCharts.playlistEntries(in: .converted(json))
         #expect(entries.map(\.id) == ["VLOLA-trending", "VLPL-daily"])
         #expect(RegionalCharts.selectTrending(from: entries) == "VLOLA-trending")
     }
 
     @Test("Unknown shapes yield nothing")
     func unknownCharts() {
-        #expect(RegionalCharts.playlistEntries(in: [:]).isEmpty)
+        #expect(RegionalCharts.playlistEntries(in: .empty).isEmpty)
     }
 }
 

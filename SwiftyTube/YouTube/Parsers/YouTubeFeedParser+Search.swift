@@ -11,46 +11,38 @@ extension YouTubeFeedParser {
     /// Search entries in page order. Results sit in `itemSectionRenderer`
     /// lists, under `primaryContents` on the first page and under
     /// `appendContinuationItemsAction` on later ones.
-    static func searchItems(in json: [String: Any]) -> [YouTubeSearchItem] {
-        let root: Any
-        if let primary = InnerTubeDecode.dict(at: ["contents", "twoColumnSearchResultsRenderer", "primaryContents"], in: json) {
-            root = primary
-        } else {
-            root = json["onResponseReceivedCommands"] ?? json["contents"] ?? json
-        }
-
+    static func searchItems(in page: JSONNode) -> [YouTubeSearchItem] {
+        let root = page.at("contents", "twoColumnSearchResultsRenderer", "primaryContents")
+            ?? page["onResponseReceivedCommands"] ?? page["contents"] ?? page
         var items: [YouTubeSearchItem] = []
-        walk(root) { renderer, key in
-            guard key == "itemSectionRenderer",
-                  let contents = renderer["contents"] as? [[String: Any]] else { return }
-            for entry in contents {
-                guard let (entryKey, value) = entry.first(where: { $0.value is [String: Any] }),
-                      let entryRenderer = value as? [String: Any],
-                      let item = searchItem(entryRenderer, key: entryKey) else { continue }
+        root.forEach(["itemSectionRenderer"]) { section, _ in
+            for entry in section["contents"].elements {
+                guard let (name, row) = entry.members.first(where: { $0.value.isObject }),
+                      let item = searchItem(row, name: name) else { continue }
                 items.append(item)
             }
+            return true
         }
         return items
     }
 
-    private static func searchItem(_ renderer: [String: Any], key: String) -> YouTubeSearchItem? {
-        switch key {
+    private static func searchItem(_ row: JSONNode, name: String) -> YouTubeSearchItem? {
+        switch name {
         case "videoRenderer", "reelItemRenderer":
-            return video(from: renderer, rendererKey: key).map(YouTubeSearchItem.video)
+            return video(from: row, isReel: name == "reelItemRenderer").map(YouTubeSearchItem.video)
         case "channelRenderer":
-            return channel(from: renderer).map(YouTubeSearchItem.channel)
+            return channel(from: row).map(YouTubeSearchItem.channel)
         case "playlistRenderer":
-            return playlist(from: renderer).map(YouTubeSearchItem.playlist)
+            return playlist(from: row).map(YouTubeSearchItem.playlist)
         case "lockupViewModel":
-            if let playlist = playlist(fromLockup: renderer) { return .playlist(playlist) }
-            return video(fromLockup: renderer).map(YouTubeSearchItem.video)
+            if let playlist = playlist(fromLockup: row) { return .playlist(playlist) }
+            return video(fromLockup: row).map(YouTubeSearchItem.video)
         case "shortsLockupViewModel":
-            return video(fromShortsLockup: renderer).map(YouTubeSearchItem.video)
+            return video(fromShortsLockup: row).map(YouTubeSearchItem.video)
         case "shelfRenderer", "reelShelfRenderer", "gridShelfViewModel":
-            let videos = videos(in: renderer)
+            let videos = videos(in: row)
             guard !videos.isEmpty else { return nil }
-            let title = InnerTubeDecode.runsTextTolerant(renderer["title"])
-                ?? InnerTubeDecode.string(at: ["header", "sectionHeaderViewModel", "headline", "content"], in: renderer)
+            let title = row["title"]?.text ?? row.at("header", "sectionHeaderViewModel", "headline", "content")?.string
             return .shelf(YouTubeShelf(title: title, videos: videos))
         default:
             return nil
@@ -60,32 +52,21 @@ extension YouTubeFeedParser {
     /// The spelling correction YouTube applied or suggests. Both renderers
     /// carry `correctedQueryEndpoint`; `showingResultsForRenderer` also has
     /// `originalQueryEndpoint` for "Search instead for".
-    static func searchCorrection(in json: [String: Any]) -> YouTubeSearchCorrection? {
+    static func searchCorrection(in page: JSONNode) -> YouTubeSearchCorrection? {
         var correction: YouTubeSearchCorrection?
-        walk(json) { renderer, key in
-            guard correction == nil else { return }
-            switch key {
-            case "didYouMeanRenderer":
-                guard let corrected = correctedText(renderer)
-                    ?? InnerTubeDecode.string(at: ["endpoint", "searchEndpoint", "query"], in: renderer) else { return }
-                correction = YouTubeSearchCorrection(kind: .didYouMean, correctedQuery: corrected)
-            case "showingResultsForRenderer":
-                let original = InnerTubeDecode.string(at: ["originalQueryEndpoint", "searchEndpoint", "query"], in: renderer)
-                    ?? InnerTubeDecode.runsTextTolerant(renderer["originalQuery"])
-                    ?? InnerTubeDecode.string(at: ["endpoint", "searchEndpoint", "query"], in: renderer)
-                guard let corrected = correctedText(renderer) ?? original else { return }
-                correction = YouTubeSearchCorrection(
-                    kind: .showingResultsFor, correctedQuery: corrected, originalQuery: original
-                )
-            default:
-                break
+        page.forEach(["didYouMeanRenderer", "showingResultsForRenderer"]) { row, name in
+            let corrected = row.at("correctedQueryEndpoint", "searchEndpoint", "query")?.string ?? row["correctedQuery"]?.text
+            let linked = row.at("endpoint", "searchEndpoint", "query")?.string
+            if name == 0 {
+                correction = (corrected ?? linked).map { YouTubeSearchCorrection(kind: .didYouMean, correctedQuery: $0) }
+            } else {
+                let original = row.at("originalQueryEndpoint", "searchEndpoint", "query")?.string ?? row["originalQuery"]?.text ?? linked
+                correction = (corrected ?? original).map {
+                    YouTubeSearchCorrection(kind: .showingResultsFor, correctedQuery: $0, originalQuery: original)
+                }
             }
+            return correction == nil
         }
         return correction
-    }
-
-    private static func correctedText(_ renderer: [String: Any]) -> String? {
-        InnerTubeDecode.string(at: ["correctedQueryEndpoint", "searchEndpoint", "query"], in: renderer)
-            ?? InnerTubeDecode.runsTextTolerant(renderer["correctedQuery"])
     }
 }

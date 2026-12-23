@@ -7,97 +7,54 @@
 
 import Foundation
 
-/// Shared descents into InnerTube browse JSON.
+/// The parts every browse page shares
 public enum BrowseLens: Sendable {
-    /// The `sectionListRenderer` dict of a browse response. Tolerates both
-    /// single- and two-column layouts plus tabbed/sectionList nesting drift;
-    /// returns nil (with a diagnostic) instead of crashing call sites
-    public static func sectionList(_ json: [String: Any]) -> [String: Any]? {
-        if let sl = InnerTubeDecode.dict(at: ["contents", "singleColumnBrowseResultsRenderer"], in: json)
-            .flatMap({ $0["tabs"] as? [[String: Any]] })?.first
-            .flatMap({ $0["tabRenderer"] as? [String: Any] })
-            .flatMap({ $0["content"] as? [String: Any] })
-            .flatMap({ $0["sectionListRenderer"] as? [String: Any] }) {
-            return sl
-        }
-        if let twoCol = InnerTubeDecode.dict(at: ["contents", "twoColumnBrowseResultsRenderer"], in: json),
-           let tabs = twoCol["tabs"] as? [[String: Any]],
-           let first = tabs.first,
-           let tabRenderer = first["tabRenderer"] as? [String: Any],
-           let content = tabRenderer["content"] as? [String: Any],
-           let sl = content["sectionListRenderer"] as? [String: Any] {
-            return sl
-        }
-        return nil
+    /// The `sectionListRenderer` of the first tab, in one- and two-column layouts
+    public static func sectionList(_ page: JSONNode) -> JSONNode? {
+        let contents = page["contents"]
+        return [contents?["singleColumnBrowseResultsRenderer"], contents?["twoColumnBrowseResultsRenderer"]]
+            .compactMap { $0?["tabs"].elements.first?.at("tabRenderer", "content", "sectionListRenderer") }.first
     }
 
-    /// The section array of a browse response.
-    public static func browseSections(_ json: [String: Any]) -> [[String: Any]]? {
-        guard let sectionList = sectionList(json),
-              let sections = sectionList["contents"] as? [[String: Any]] else { return nil }
-        return sections
+    /// The first tab's sections; nil when the page has no list of them
+    public static func browseSections(_ page: JSONNode) -> [JSONNode]? {
+        sectionList(page)?["contents"].map { Array($0.elements) }
     }
 
-    /// The first section of a browse response.
-    public static func firstBrowseSection(_ json: [String: Any]) -> [String: Any]? {
-        browseSections(json)?.first
+    public static func firstBrowseSection(_ page: JSONNode) -> JSONNode? {
+        browseSections(page)?.first
     }
 
-    /// First section's first item, tolerating single- and two-column
-    /// layouts. Used by the album/podcast/playlist detail header parsers.
-    public static func firstSectionItem(_ json: [String: Any]) -> [String: Any]? {
-        guard let contents = json["contents"] as? [String: Any] else { return nil }
-        let singleColumn = contents["singleColumnBrowseResultsRenderer"] as? [String: Any]
-        let twoColumn = contents["twoColumnBrowseResultsRenderer"] as? [String: Any]
-        let tabsArray: [[String: Any]]? = {
-            if let tabs = twoColumn?["tabs"] as? [[String: Any]] { return tabs }
-            if let tabs = singleColumn?["tabs"] as? [[String: Any]] { return tabs }
-            return nil
-        }()
-        return tabsArray?.first
-            .flatMap { $0["tabRenderer"] as? [String: Any] }
-            .flatMap { $0["content"] as? [String: Any] }
-            .flatMap { $0["sectionListRenderer"] as? [String: Any] }
-            .flatMap { ($0["contents"] as? [[String: Any]])?.first }
+    /// The sections beside the tab in a two-column page, such as an album's songs
+    static func secondarySections(_ page: JSONNode) -> [JSONNode] {
+        Array(page.at(
+            "contents", "twoColumnBrowseResultsRenderer", "secondaryContents", "sectionListRenderer", "contents"
+        ).elements)
     }
 
-    /// Account-name runs from an `account/account_menu` response, used to
-    /// probe session validity.
-    public static func accountNameRuns(_ json: [String: Any]) -> [[String: Any]]? {
-        guard let header = json["header"] as? [String: Any],
-              let renderer = header["musicAccountHeaderRenderer"] as? [String: Any],
-              let accountName = renderer["accountName"] as? [String: Any],
-              let runs = accountName["runs"] as? [[String: Any]] else { return nil }
-        return runs
+    /// The first section, where album, podcast and playlist pages keep their header
+    public static func firstSectionItem(_ page: JSONNode) -> JSONNode? {
+        let contents = page["contents"]
+        let tabs = contents?.at("twoColumnBrowseResultsRenderer", "tabs") ?? contents?.at("singleColumnBrowseResultsRenderer", "tabs")
+        return tabs.elements.first?.at("tabRenderer", "content", "sectionListRenderer", "contents").elements.first
     }
 
-    public static func signedInAccount(_ json: [String: Any]) -> SignedInAccount? {
-        func scalarText(_ node: Any?) -> String? {
-            guard let dict = node as? [String: Any] else { return nil }
-            if let simple = dict["simpleText"] as? String, !simple.isEmpty {
-                return simple
+    /// The account name's runs in an `account/account_menu` response, which only a working session gets
+    public static func accountNameRuns(_ page: JSONNode) -> [JSONNode]? {
+        page.at("header", "musicAccountHeaderRenderer", "accountName", "runs").map { Array($0.elements) }
+    }
+
+    public static func signedInAccount(_ page: JSONNode) -> SignedInAccount? {
+        var account: SignedInAccount?
+        page.forEach(["activeAccountHeaderRenderer", "musicAccountHeaderRenderer"]) { header, _ in
+            let name = header["accountName"]?.text
+            let hasPhoto = header.at("accountPhoto", "thumbnails") != nil
+            if hasPhoto || name?.isEmpty == false {
+                account = SignedInAccount(name: name, email: header["email"]?.text, hasPhoto: hasPhoto)
             }
-            return InnerTubeJSON.runsText(dict)
+            return account == nil
         }
-
-        var stack: [Any] = [json]
-        while let node = stack.popLast() {
-            if let dict = node as? [String: Any] {
-                for key in ["activeAccountHeaderRenderer", "musicAccountHeaderRenderer"] {
-                    guard let renderer = dict[key] as? [String: Any] else { continue }
-                    let name = scalarText(renderer["accountName"])
-                    let email = scalarText(renderer["email"])
-                    let hasPhoto = (renderer["accountPhoto"] as? [String: Any])?["thumbnails"] != nil
-                    if hasPhoto || (name != nil && !(name ?? "").isEmpty) {
-                        return SignedInAccount(name: name, email: email, hasPhoto: hasPhoto)
-                    }
-                }
-                stack.append(contentsOf: dict.values)
-            } else if let array = node as? [Any] {
-                stack.append(contentsOf: array)
-            }
-        }
-        return nil
+        return account
     }
 }
 

@@ -66,7 +66,7 @@ struct YouTubePostsParserTests {
 
     @Test("An image post's text, author, counts and picture")
     func imagePost() throws {
-        let posts = YouTubePostsParser.posts(in: try json(postsPage))
+        let posts = YouTubePostsParser.posts(in: .converted(try json(postsPage)))
         #expect(posts.map(\.postId) == ["UgkxImage", "UgkxPoll", "UgkxShare"])
         let post = try #require(posts.first)
         #expect(post.authorName == "Some Channel")
@@ -81,7 +81,7 @@ struct YouTubePostsParserTests {
 
     @Test("A poll's choices, with percentages only where YouTube sends them")
     func pollPost() throws {
-        let posts = YouTubePostsParser.posts(in: try json(postsPage))
+        let posts = YouTubePostsParser.posts(in: .converted(try json(postsPage)))
         guard case .poll(let poll) = posts[1].attachment else {
             Issue.record("Expected a poll")
             return
@@ -95,7 +95,7 @@ struct YouTubePostsParserTests {
 
     @Test("A share keeps the sharer's words and author, with the original post inside")
     func sharedPost() throws {
-        let share = YouTubePostsParser.posts(in: try json(postsPage))[2]
+        let share = YouTubePostsParser.posts(in: .converted(try json(postsPage)))[2]
         #expect(share.postId == "UgkxShare")
         #expect(share.authorName == "Sharer")
         #expect(share.authorChannelId == "UCsharer")
@@ -132,7 +132,7 @@ struct YouTubePostsParserTests {
           }}}}
         ]}}}
         """)
-        let shares = YouTubePostsParser.posts(in: page)
+        let shares = YouTubePostsParser.posts(in: .converted(page))
         #expect(shares.map(\.postId) == ["UgkxShareA", "UgkxShareB"])
         #expect(shares.map(\.text) == ["First share", "Second share"])
         #expect(shares.map(\.likeCountText) == ["3", nil])
@@ -141,7 +141,7 @@ struct YouTubePostsParserTests {
 
     @Test("The posts tab pages on")
     func continuation() throws {
-        #expect(YouTubeFeedParser.continuation(in: try json(postsPage)) == "next-page")
+        #expect(YouTubeFeedParser.continuation(in: .converted(try json(postsPage))) == "next-page")
     }
 
     @Test("Post pictures drop YouTube's square crop")
@@ -191,7 +191,7 @@ struct YouTubePostsParserTests {
           ]}}
         }}}}}
         """)
-        let post = try #require(YouTubePostsParser.posts(in: page).first)
+        let post = try #require(YouTubePostsParser.posts(in: .converted(page)).first)
         #expect(post.voteStatus == .like)
         #expect(post.commentsParams == "detail-params")
         #expect(post.actions.token(from: .like, to: .none) == "unlike-token")
@@ -222,7 +222,7 @@ struct YouTubePostsParserTests {
 
     @Test("Signed out, a post has no vote tokens")
     func signedOutPost() throws {
-        let post = try #require(YouTubePostsParser.posts(in: json(postsPage)).first)
+        let post = try #require(YouTubePostsParser.posts(in: .converted(json(postsPage))).first)
         #expect(post.voteStatus == .none)
         #expect(post.actions == YouTubePost.VoteActions())
     }

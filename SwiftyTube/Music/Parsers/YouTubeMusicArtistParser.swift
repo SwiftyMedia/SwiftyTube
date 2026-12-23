@@ -15,44 +15,20 @@ public enum YouTubeMusicArtistParser: Sendable {
     /// `musicDescriptionShelfRenderer` shape and newer view-model based
     /// descriptions. Only known description renderers are considered so an
     /// unrelated page description cannot be mistaken for the artist bio.
-    public static func biography(in json: [String: Any]) -> String? {
+    public static func biography(in page: JSONNode) -> String? {
         var biography: String?
-
-        YouTubeFeedParser.walk(json) { renderer, key in
-            guard biography == nil,
-                  key == "musicDescriptionShelfRenderer"
-                    || key == "descriptionShelfRenderer" else { return }
-            biography = descriptionText(in: renderer)
+        page.forEach(["musicDescriptionShelfRenderer", "descriptionShelfRenderer"]) { shelf, _ in
+            biography = descriptionText(in: shelf)
+            return biography == nil
         }
-
-        return normalized(biography)
+        let text = biography?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text?.isEmpty == false ? text : nil
     }
 
-    private static func descriptionText(in renderer: [String: Any]) -> String? {
-        if let text = InnerTubeJSON.runsText(renderer["description"] as? [String: Any]) {
-            return text
-        }
-        if let text = InnerTubeJSON.runsText(renderer["descriptionText"] as? [String: Any]) {
-            return text
-        }
-        if let text = renderer["description"] as? String {
-            return text
-        }
-        if let text = InnerTubeDecode.string(
-            at: ["description", "descriptionPreviewViewModel", "description", "content"],
-            in: renderer
-        ) {
-            return text
-        }
-        return InnerTubeDecode.string(
-            at: ["descriptionPreviewViewModel", "description", "content"],
-            in: renderer
-        )
-    }
-
-    private static func normalized(_ text: String?) -> String? {
-        guard let text else { return nil }
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? nil : value
+    private static func descriptionText(in shelf: JSONNode) -> String? {
+        shelf["description"]?.text
+            ?? shelf["descriptionText"]?.text
+            ?? shelf.at("description", "descriptionPreviewViewModel", "description", "content")?.string
+            ?? shelf.at("descriptionPreviewViewModel", "description", "content")?.string
     }
 }

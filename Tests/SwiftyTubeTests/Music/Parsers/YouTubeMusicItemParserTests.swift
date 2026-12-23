@@ -59,7 +59,7 @@ struct YouTubeMusicItemParserTests {
           ]
         }
         """#)
-        let song = try #require(YouTubeMusicItemParser.song(row))
+        let song = try #require(YouTubeMusicItemParser.song(.converted(row)))
         #expect(song.videoId == "v1")
         #expect(song.title == "Song")
         #expect(song.artists == [ArtistCredit(name: "Artist A", browseId: "UCa"), ArtistCredit(name: "Artist B", browseId: nil)])
@@ -89,7 +89,7 @@ struct YouTubeMusicItemParserTests {
           ]
         }
         """#)
-        let song = try #require(YouTubeMusicItemParser.song(row))
+        let song = try #require(YouTubeMusicItemParser.song(.converted(row)))
         #expect(song.artists.map(\.name) == ["Singer"])
         #expect(song.album == nil)
         #expect(song.duration == 241)
@@ -111,7 +111,7 @@ struct YouTubeMusicItemParserTests {
           "navigationEndpoint": { "watchEndpoint": { "videoId": "w1" } }
         }
         """#)
-        let item = try #require(YouTubeMusicItemParser.twoRowItem(renderer))
+        let item = try #require(YouTubeMusicItemParser.twoRowItem(.converted(renderer)))
         guard case .song(let song) = item else {
             Issue.record("Expected a song, got \(item)")
             return
@@ -126,20 +126,20 @@ struct YouTubeMusicItemParserTests {
 
     @Test("Cards are typed by their browse page type")
     func cardTypes() {
-        let album = YouTubeMusicItemParser.twoRowItem(card(browseId: "MPREb_a", pageType: "MUSIC_PAGE_TYPE_ALBUM"))
+        let album = YouTubeMusicItemParser.twoRowItem(.converted(card(browseId: "MPREb_a", pageType: "MUSIC_PAGE_TYPE_ALBUM")))
         #expect(album == .album(YouTubeMusicAlbum(
             browseId: "MPREb_a",
             title: "Card",
             artists: [ArtistCredit(name: "Owner", browseId: nil)],
             thumbnailUrl: "large"
         )))
-        let artist = YouTubeMusicItemParser.twoRowItem(card(browseId: "UCx", pageType: "MUSIC_PAGE_TYPE_ARTIST"))
+        let artist = YouTubeMusicItemParser.twoRowItem(.converted(card(browseId: "UCx", pageType: "MUSIC_PAGE_TYPE_ARTIST")))
         #expect(artist == .artist(YouTubeMusicArtist(browseId: "UCx", name: "Card", thumbnailUrl: "large")))
-        let playlist = YouTubeMusicItemParser.twoRowItem(card(browseId: "VLPL1", pageType: "MUSIC_PAGE_TYPE_PLAYLIST"))
+        let playlist = YouTubeMusicItemParser.twoRowItem(.converted(card(browseId: "VLPL1", pageType: "MUSIC_PAGE_TYPE_PLAYLIST")))
         #expect(playlist == .playlist(YouTubeMusicPlaylist(browseId: "VLPL1", title: "Card", author: "Owner", thumbnailUrl: "large")))
-        let podcast = YouTubeMusicItemParser.twoRowItem(card(browseId: "MPSP1", pageType: "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"))
+        let podcast = YouTubeMusicItemParser.twoRowItem(.converted(card(browseId: "MPSP1", pageType: "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE")))
         #expect(podcast == .podcast(YouTubeMusicPodcast(browseId: "MPSP1", title: "Card", thumbnailUrl: "large")))
-        #expect(YouTubeMusicItemParser.twoRowItem(card(browseId: "X", pageType: "MUSIC_PAGE_TYPE_UNKNOWN")) == nil)
+        #expect(YouTubeMusicItemParser.twoRowItem(.converted(card(browseId: "X", pageType: "MUSIC_PAGE_TYPE_UNKNOWN"))) == nil)
     }
 
     @Test("Album card credits artists and year from its subtitle, skipping the release type")
@@ -151,7 +151,8 @@ struct YouTubeMusicItemParserTests {
           { "text": "Guest" }, { "text": " • " }, { "text": "2023" }
         ] }
         """#
-        let item = try #require(YouTubeMusicItemParser.twoRowItem(card(browseId: "MPREb_s", pageType: "MUSIC_PAGE_TYPE_ALBUM", subtitle: subtitle)))
+        let single = card(browseId: "MPREb_s", pageType: "MUSIC_PAGE_TYPE_ALBUM", subtitle: subtitle)
+        let item = try #require(YouTubeMusicItemParser.twoRowItem(.converted(single)))
         guard case .album(let album) = item else {
             Issue.record("Expected an album, got \(item)")
             return
@@ -171,7 +172,7 @@ struct YouTubeMusicItemParserTests {
           ]
         }
         """#)
-        let episode = try #require(YouTubeMusicItemParser.episode(row))
+        let episode = try #require(YouTubeMusicItemParser.episode(.converted(row)))
         #expect(episode.title == "Flex Title")
         #expect(episode.thumbnailUrl == "e-large")
 
@@ -179,7 +180,7 @@ struct YouTubeMusicItemParserTests {
         var cardRow = row
         cardRow["title"] = ["runs": [["text": "Top Title"]]]
         cardRow["thumbnailRenderer"] = ["musicThumbnailRenderer": ["thumbnail": ["thumbnails": [["url": "card-art"]]]]]
-        let carded = try #require(YouTubeMusicItemParser.episode(cardRow))
+        let carded = try #require(YouTubeMusicItemParser.episode(.converted(cardRow)))
         #expect(carded.title == "Top Title")
         #expect(carded.thumbnailUrl == "card-art")
     }
@@ -198,7 +199,7 @@ struct YouTubeMusicItemParserTests {
           ]
         }
         """#)
-        let episode = try #require(YouTubeMusicItemParser.episode(row))
+        let episode = try #require(YouTubeMusicItemParser.episode(.converted(row)))
         #expect(episode.duration == 3600)
         #expect(episode.publishDate == "Mar 3, 2026")
     }
@@ -219,7 +220,7 @@ struct YouTubeMusicItemParserTests {
           ]
         }
         """#)
-        let episode = try #require(YouTubeMusicItemParser.episode(row))
+        let episode = try #require(YouTubeMusicItemParser.episode(.converted(row)))
         #expect(episode.title == "Episode One")
         #expect(episode.duration == 3720)
         #expect(episode.publishDate == "Mar 3, 2026")
@@ -235,7 +236,7 @@ struct YouTubeMusicItemParserTests {
             ["musicResponsiveListItemRenderer": ["flexColumns": [[String: Any]]()]],
             ["messageRenderer": [String: Any]()]
         ]
-        let items = YouTubeMusicItemParser.items(in: contents)
+        let items = YouTubeMusicItemParser.items(in: contents.map { JSONNode.converted($0) })
         #expect(items.count == 2)
         guard case .song(let song) = items.last else {
             Issue.record("Expected a song row last")
@@ -248,12 +249,12 @@ struct YouTubeMusicItemParserTests {
     @Test("List row credits: album links and second artists are never mixed up")
     func listRowCredits() throws {
         func song(_ subtitleRuns: String, title: String = #"{ "text": "Track" }"#) throws -> YouTubeMusicSong {
-            try #require(YouTubeMusicItemParser.song(itemJSON(#"""
+            try #require(YouTubeMusicItemParser.song(.converted(itemJSON(#"""
             { "videoId": "r1", "flexColumns": [
               { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [\#(title)] } } },
               { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [\#(subtitleRuns)] } } }
             ] }
-            """#)))
+            """#))))
         }
         let linked = try song(#"""
         { "text": "Band", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCband" } } }, { "text": " • " },

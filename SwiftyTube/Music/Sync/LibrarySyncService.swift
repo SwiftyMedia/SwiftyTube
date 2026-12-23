@@ -68,8 +68,8 @@ public actor LibrarySyncService {
 
 extension LibrarySyncService {
     public func syncSubscribedArtists() async throws -> Set<String> {
-        let items = try await fetchAllPages(browseId: "FEmusic_library_corpus_artists") { json in
-            LibraryBrowseParser.parseArtists(from: json)
+        let items = try await fetchAllPages(browseId: "FEmusic_library_corpus_artists") { page in
+            LibraryBrowseParser.parseArtists(from: page)
         }
         return try await store.applyArtistSync(items: items)
     }
@@ -78,22 +78,22 @@ extension LibrarySyncService {
         // YTM's Liked Music pseudo-playlist must never materialize as a
         // library row — its members merge into Liked Songs via syncLikedSongs.
         let likedMusicIds: Set<String> = ["LM", "VLLM"]
-        let items = try await fetchAllPages(browseId: "FEmusic_liked_playlists") { json in
-            LibraryBrowseParser.parsePlaylists(from: json).filter { !likedMusicIds.contains($0.browseId) }
+        let items = try await fetchAllPages(browseId: "FEmusic_liked_playlists") { page in
+            LibraryBrowseParser.parsePlaylists(from: page).filter { !likedMusicIds.contains($0.browseId) }
         }
         return try await store.applyPlaylistSync(items: items)
     }
 
     public func syncSavedAlbums() async throws -> Set<String> {
-        let items = try await fetchAllPages(browseId: "FEmusic_liked_albums") { json in
-            LibraryBrowseParser.parseAlbums(from: json)
+        let items = try await fetchAllPages(browseId: "FEmusic_liked_albums") { page in
+            LibraryBrowseParser.parseAlbums(from: page)
         }
         return try await store.applyAlbumSync(items: items)
     }
 
     public func syncSubscribedPodcasts() async throws -> Set<String> {
-        let items = try await fetchAllPages(browseId: "FEmusic_library_non_music_audio_list") { json in
-            LibraryBrowseParser.parsePodcasts(from: json)
+        let items = try await fetchAllPages(browseId: "FEmusic_library_non_music_audio_list") { page in
+            LibraryBrowseParser.parsePodcasts(from: page)
         }
         return try await store.applyPodcastSync(items: items)
     }
@@ -126,9 +126,9 @@ extension LibrarySyncService {
     private func fetchAllPages<T>(
         browseId: String,
         params: String? = nil,
-        parse: @escaping ([String: Any]) -> [T]
+        parse: @escaping (JSONNode) -> [T]
     ) async throws -> [T] {
-        try await client.paginate(
+        try await client.paginateNodes(
             browseId: browseId,
             params: params,
             parse: parse,

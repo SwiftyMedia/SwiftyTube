@@ -30,15 +30,16 @@ public enum ArtistCredits {
         "downloads", "listeners", "subscribers", "watchers", "likes"
     ]
 
-    private static let junkPatterns: [String] = [
-        "^[\\d,\\.]+[KMBT]?\\s*(views|downloads|listeners|subscribers|plays|watchers|likes?)?$",
-        "^\\d{4}$",
-        "^[\\d,\\.]+[KMBT]?$",
-        "^[\\d,\\.]+[KMBT]?\\s+likes?$",
-        // Clock durations ("1:33:21", "3:21"): some rows carry the length in
-        // the byline, and without this they parse as an artist credit.
-        "^\\d{1,3}[:.,]\\d{2}(?:[:.,]\\d{2})?$"
-    ]
+    /// Counts, years and lengths; some rows carry them in the byline
+    private static let junk = try? NSRegularExpression(
+        pattern: [
+            #"^[\d,\.]+[KMBT]?\s*(views|downloads|listeners|subscribers|plays|watchers|likes?)?$"#,
+            #"^\d{4}$"#,
+            #"^\d{1,3}[:.,]\d{2}(?:[:.,]\d{2})?$"#
+        ].joined(separator: "|"),
+        options: .caseInsensitive
+    )
+    private static let trailingYear = try? NSRegularExpression(pattern: #"\s*[\(\[]\d{4}[\)\]]\s*$"#)
 
     /// True when raw run text can name an artist (not a separator, label or
     /// count). Structural callers (shelf segment splitting) use this.
@@ -46,10 +47,7 @@ public enum ArtistCredits {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
         if lower.isEmpty || separators.contains(lower) || junkLabels.contains(lower) { return false }
-        for pattern in junkPatterns where lower.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil {
-            return false
-        }
-        return true
+        return junk?.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)) == nil
     }
 
     /// Display form of a raw credit name: topic suffix and bare years off.
@@ -59,8 +57,8 @@ public enum ArtistCredits {
         for suffix in [" - topic", " – topic", " — topic"] where lower.hasSuffix(suffix) {
             s = String(s.dropLast(suffix.count))
         }
-        if let r = try? NSRegularExpression(pattern: "\\s*[\\(\\[]\\d{4}[\\)\\]]\\s*$") {
-            s = r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        if let trailingYear {
+            s = trailingYear.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -69,19 +67,19 @@ public enum ArtistCredits {
     /// junk is dropped, album/playlist-linked runs are skipped (they name a
     /// release, not a performer), names are cleaned, empties dropped and
     /// repeats merged (keeping the copy that carries a page id).
-    public static func parse(runs: [[String: Any]]) -> [ArtistCredit] {
+    public static func parse(runs: some Sequence<JSONNode>) -> [ArtistCredit] {
         var credits: [ArtistCredit] = []
         for run in runs {
-            guard let text = run["text"] as? String else { continue }
+            guard let text = run["text"]?.string else { continue }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard isArtistName(trimmed) else { continue }
-            if let browseId = browseId(in: run), isAlbumOrPlaylistLink(browseId: browseId, run: run) {
+            if let browseId = run.browseId, isAlbumOrPlaylistLink(browseId: browseId, run: run) {
                 continue
             }
             // Channel ids stay attached (topic channels included): a channel
             // page for the right person beats a name-search lottery that can
             // land on a different person with a similar name.
-            let browseId = browseId(in: run)
+            let browseId = run.browseId
             let name = cleanedName(trimmed)
             guard !name.isEmpty else { continue }
             if let index = credits.firstIndex(where: { $0.name.lowercased() == name.lowercased() }) {
@@ -97,22 +95,16 @@ public enum ArtistCredits {
 
     // MARK: - Link policy
 
-    private static func browseId(in run: [String: Any]) -> String? {
-        ((run["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])?["browseId"] as? String
-    }
-
-    private static func musicPageType(in run: [String: Any]) -> String? {
-        // Shelf rows nest the config inside browseEndpoint; watch panels
-        // hoist it to navigationEndpoint level. Check both.
-        let nav = run["navigationEndpoint"] as? [String: Any]
-        let browse = nav?["browseEndpoint"] as? [String: Any]
-        let supported = browse?["browseEndpointContextSupportedConfigs"] as? [String: Any]
-            ?? nav?["browseEndpointContextSupportedConfigs"] as? [String: Any]
-        return (supported?["browseEndpointContextMusicConfig"] as? [String: Any])?["pageType"] as? String
+    private static func musicPageType(in run: JSONNode) -> String? {
+        // Shelf rows keep the config inside `browseEndpoint`, watch panels beside it
+        let endpoint = run["navigationEndpoint"]
+        let configs = endpoint?.at("browseEndpoint", "browseEndpointContextSupportedConfigs")
+            ?? endpoint?["browseEndpointContextSupportedConfigs"]
+        return configs?.at("browseEndpointContextMusicConfig", "pageType")?.string
     }
 
     /// Album/playlist links name a release, never a performer.
-    private static func isAlbumOrPlaylistLink(browseId: String, run: [String: Any]) -> Bool {
+    private static func isAlbumOrPlaylistLink(browseId: String, run: JSONNode) -> Bool {
         if browseId.hasPrefix("MPREb_") || browseId.hasPrefix("VL") || browseId.hasPrefix("PL") {
             return true
         }

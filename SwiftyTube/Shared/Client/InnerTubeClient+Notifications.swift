@@ -52,9 +52,9 @@ public extension InnerTubeClient {
         locale: YouTubeLocale? = nil
     ) async throws -> [String: Any] {
         // The bell menu only ships on the web watch response.
-        let json = try await next(videoId: videoId, client: .web, locale: locale)
+        let page = try await nextNode(videoId: videoId, client: .web, locale: locale)
         guard let endpoint = NotificationPreferenceParams.endpoint(
-            for: preference, channelId: channelId, in: json
+            for: preference, channelId: channelId, in: page
         ) else {
             throw InnerTubeError.decodingFailed
         }
@@ -83,9 +83,9 @@ public extension InnerTubeClient {
         locale: YouTubeLocale? = nil
     ) async throws -> YouTubeNotificationPreference? {
         // The bell menu only ships on the web watch response.
-        let json = try await next(videoId: videoId, client: .web, locale: locale)
+        let page = try await nextNode(videoId: videoId, client: .web, locale: locale)
         return NotificationPreferenceParams.selectedPreference(
-            channelId: channelId, in: json
+            channelId: channelId, in: page
         )
     }
 }
@@ -104,30 +104,15 @@ enum NotificationPreferenceParams {
 
     /// The preference marked `isSelected` in the bell menu, decoded from its
     /// params. Nil when nothing is selected or the params don't match.
-    static func selectedPreference(
-        channelId: String,
-        in json: [String: Any]
-    ) -> YouTubeNotificationPreference? {
+    static func selectedPreference(channelId: String, in page: JSONNode) -> YouTubeNotificationPreference? {
         var found: YouTubeNotificationPreference?
-        var stack: [Any] = [json]
-        while let node = stack.popLast() {
-            if let dict = node as? [String: Any] {
-                if let item = dict["menuServiceItemRenderer"] as? [String: Any],
-                   item["isSelected"] as? Bool == true,
-                   let params = InnerTubeDecode.string(
-                       at: ["serviceEndpoint", "modifyChannelNotificationPreferenceEndpoint", "params"],
-                       in: item
-                   ),
-                   paramsReferences(params, channelId: channelId),
-                   let index = preferenceIndex(inParams: params),
-                   let preference = YouTubeNotificationPreference(protoIndex: index) {
-                    found = preference
-                    break
-                }
-                stack.append(contentsOf: dict.values)
-            } else if let array = node as? [Any] {
-                stack.append(contentsOf: array)
-            }
+        page.forEach(["menuServiceItemRenderer"]) { item, _ in
+            guard item["isSelected"]?.bool == true,
+                  let params = item.at("serviceEndpoint", "modifyChannelNotificationPreferenceEndpoint", "params")?.string,
+                  paramsReferences(params, channelId: channelId),
+                  let index = preferenceIndex(inParams: params) else { return true }
+            found = YouTubeNotificationPreference(protoIndex: index)
+            return found == nil
         }
         return found
     }
@@ -137,28 +122,15 @@ enum NotificationPreferenceParams {
     static func endpoint(
         for preference: YouTubeNotificationPreference,
         channelId: String,
-        in json: [String: Any]
+        in page: JSONNode
     ) -> Endpoint? {
-        var found: Endpoint?
-        var stack: [Any] = [json]
-        while let node = stack.popLast() {
-            if let dict = node as? [String: Any] {
-                if let endpoint = dict["modifyChannelNotificationPreferenceEndpoint"] as? [String: Any],
-                   let params = endpoint["params"] as? String,
-                   preferenceIndex(inParams: params) == preference.protoIndex,
-                   paramsReferences(params, channelId: channelId) {
-                    found = Endpoint(
-                        params: params,
-                        secondaryParams: endpoint["secondaryParams"] as? String
-                    )
-                    break
-                }
-                stack.append(contentsOf: dict.values)
-            } else if let array = node as? [Any] {
-                stack.append(contentsOf: array)
-            }
+        let match = page.first("modifyChannelNotificationPreferenceEndpoint") { endpoint in
+            guard let params = endpoint["params"]?.string else { return false }
+            return preferenceIndex(inParams: params) == preference.protoIndex && paramsReferences(params, channelId: channelId)
         }
-        return found
+        return match.flatMap { match in
+            match["params"]?.string.map { Endpoint(params: $0, secondaryParams: match["secondaryParams"]?.string) }
+        }
     }
 
     /// Decodes `Preference.index` from the params blob. Wire layout:

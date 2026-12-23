@@ -52,7 +52,7 @@ struct YouTubeFeedsTests {
                 ]
             ]
         ]
-        let tabs = YouTubeFeeds.channelTabs(in: json)
+        let tabs = YouTubeFeeds.channelTabs(in: .converted(json))
         #expect(tabs.count == 2)
         #expect(tabs[0].title == "Home")
         #expect(tabs[0].selected)
@@ -64,8 +64,8 @@ struct YouTubeFeedsTests {
 
     @Test("Channel tabs tolerate missing contents")
     func channelTabsEmpty() {
-        #expect(YouTubeFeeds.channelTabs(in: [:]).isEmpty)
-        #expect(YouTubeFeeds.channelTabs(in: ["contents": [:]]).isEmpty)
+        #expect(YouTubeFeeds.channelTabs(in: .empty).isEmpty)
+        #expect(YouTubeFeeds.channelTabs(in: .converted(["contents": [:]])).isEmpty)
     }
 
     @Test("Search filter params are the known protobuf values")

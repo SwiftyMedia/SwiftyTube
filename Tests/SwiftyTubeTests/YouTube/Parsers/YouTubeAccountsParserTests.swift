@@ -39,7 +39,7 @@ struct YouTubeAccountsParserTests {
                 item("Other", selected: false, signin: "/signin?action_handle_signin=true&authuser=1&pageid=444")
             ]
         ]]]]]]
-        let channels = YouTubeAccountsParser.channels(in: json)
+        let channels = YouTubeAccountsParser.channels(in: .converted(json))
         #expect(channels.map(\.name) == ["Main", "Brand", "Other"])
         #expect(channels.map(\.isSelected) == [true, false, false])
         #expect(channels.map(\.authUserIndex) == [0, 0, 1])

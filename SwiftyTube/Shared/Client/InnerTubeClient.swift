@@ -45,6 +45,11 @@ public actor InnerTubeClient {
     /// `maxDurationFetches`.
     var durationFetches = 0
     var durationWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Running reads by number; see `sharedNode`
+    var sharedReads: [Int: SharedRead] = [:]
+    /// The ones a new caller may still join
+    var joinableReads: [SharedRead.Key: Int] = [:]
+    var lastReadNumber = 0
 
     public init(config: SwiftyTubeConfig, auth: AuthState = .guest) {
         self.init(config: config, auth: auth, protocolClasses: nil)
@@ -77,6 +82,7 @@ public actor InnerTubeClient {
     public func updateAuth(_ auth: AuthState) {
         self.auth = auth
         seedCookieStorage()
+        forgetRunningReads()
     }
 
     /// Rebuilds the private cookie jar from `auth.cookies`. Cookies are
@@ -152,6 +158,7 @@ public actor InnerTubeClient {
     // MARK: - Endpoints (raw JSON, app parses)
 
     /// - Parameter query: Searches within a channel, with its Search tab's `params`
+    @available(*, deprecated, renamed: "browseNode")
     public func browse(
         browseId: String? = nil,
         params: String? = nil,
@@ -162,16 +169,14 @@ public actor InnerTubeClient {
         locale: YouTubeLocale? = nil,
         poToken: String? = nil
     ) async throws -> [String: Any] {
-        var body: [String: Any] = ["context": contextDict(client: client, locale: locale)]
-        if let browseId { body["browseId"] = browseId }
-        if let params { body["params"] = params }
-        if let query { body["query"] = query }
-        if let continuation { body["continuation"] = continuation }
-        if let formData { body["formData"] = formData }
-        if let poToken { body["serviceIntegrityDimensions"] = ["poToken": poToken] }
+        let body = browseBody(
+            browseId: browseId, params: params, query: query, continuation: continuation,
+            formData: formData, client: client, locale: locale, poToken: poToken
+        )
         return try await post(endpoint: "browse", body: body, client: client)
     }
 
+    @available(*, deprecated, renamed: "searchNode")
     public func search(
         query: String,
         params: String? = nil,
@@ -179,15 +184,11 @@ public actor InnerTubeClient {
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil
     ) async throws -> [String: Any] {
-        var body: [String: Any] = [
-            "context": contextDict(client: client, locale: locale),
-            "query": query
-        ]
-        if let params { body["params"] = params }
-        if let continuation { body["continuation"] = continuation }
+        let body = searchBody(query: query, params: params, continuation: continuation, client: client, locale: locale)
         return try await post(endpoint: "search", body: body, client: client)
     }
 
+    @available(*, deprecated, renamed: "nextNode")
     public func next(
         videoId: String? = nil,
         playlistId: String? = nil,
@@ -196,12 +197,9 @@ public actor InnerTubeClient {
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil
     ) async throws -> [String: Any] {
-        var body: [String: Any] = ["context": contextDict(client: client, locale: locale)]
-        if let videoId { body["videoId"] = videoId }
-        if let playlistId { body["playlistId"] = playlistId }
-        if let index { body["index"] = index }
-        // Comments, related rows and transcripts paginate through `next`.
-        if let continuation { body["continuation"] = continuation }
+        let body = nextBody(
+            videoId: videoId, playlistId: playlistId, index: index, continuation: continuation, client: client, locale: locale
+        )
         return try await post(endpoint: "next", body: body, client: client)
     }
 
@@ -306,6 +304,61 @@ public actor InnerTubeClient {
     private static func isBotCheck<T>(_ response: T) -> Bool {
         guard let reason = (response as? PlayerResponse)?.playabilityStatus?.reason else { return false }
         return UnplayableKind(reason: reason) == .botCheck
+    }
+
+    // MARK: - Request bodies
+
+    func browseBody(
+        browseId: String? = nil,
+        params: String? = nil,
+        query: String? = nil,
+        continuation: String? = nil,
+        formData: [String: Any]? = nil,
+        client: YouTubeClient? = nil,
+        locale: YouTubeLocale? = nil,
+        poToken: String? = nil
+    ) -> [String: Any] {
+        var body: [String: Any] = ["context": contextDict(client: client, locale: locale)]
+        if let browseId { body["browseId"] = browseId }
+        if let params { body["params"] = params }
+        if let query { body["query"] = query }
+        if let continuation { body["continuation"] = continuation }
+        if let formData { body["formData"] = formData }
+        if let poToken { body["serviceIntegrityDimensions"] = ["poToken": poToken] }
+        return body
+    }
+
+    func searchBody(
+        query: String,
+        params: String? = nil,
+        continuation: String? = nil,
+        client: YouTubeClient? = nil,
+        locale: YouTubeLocale? = nil
+    ) -> [String: Any] {
+        var body: [String: Any] = [
+            "context": contextDict(client: client, locale: locale),
+            "query": query
+        ]
+        if let params { body["params"] = params }
+        if let continuation { body["continuation"] = continuation }
+        return body
+    }
+
+    func nextBody(
+        videoId: String? = nil,
+        playlistId: String? = nil,
+        index: Int? = nil,
+        continuation: String? = nil,
+        client: YouTubeClient? = nil,
+        locale: YouTubeLocale? = nil
+    ) -> [String: Any] {
+        var body: [String: Any] = ["context": contextDict(client: client, locale: locale)]
+        if let videoId { body["videoId"] = videoId }
+        if let playlistId { body["playlistId"] = playlistId }
+        if let index { body["index"] = index }
+        // Comments, related rows and transcripts paginate through `next`.
+        if let continuation { body["continuation"] = continuation }
+        return body
     }
 
     // MARK: - Core POST
@@ -414,6 +467,10 @@ public actor InnerTubeClient {
         retryPolicy: RetryPolicy = .innerTube,
         bearerToken: String? = nil
     ) async throws -> Data {
+        // Before, as a running read misses the change; after, as one started meanwhile can too
+        let isChange = Self.changesAccount(endpoint)
+        if isChange { forgetRunningReads() }
+        defer { if isChange { forgetRunningReads() } }
         let client = client ?? config.defaultClient
         let requestID = String(UUID().uuidString.prefix(8))
         let request = RequestBuilder.buildRequest(
@@ -479,7 +536,7 @@ public actor InnerTubeClient {
         return data
     }
 
-    private nonisolated static func bodyDiagnostics(_ body: [String: Any]) -> String {
+    nonisolated static func bodyDiagnostics(_ body: [String: Any]) -> String {
         let keys = body.keys.sorted().joined(separator: ",")
         let context = body["context"] as? [String: Any]
         let client = context?["client"] as? [String: Any]

@@ -16,8 +16,23 @@ public actor PlaylistDetailService {
         self.store = store
     }
 
+    /// What the store needs from a row, read as its page arrives
+    private struct StoredRow {
+        var videoId: String?
+        var setVideoId: String?
+        var song: ParsedSong?
+    }
+
     public func fetchPlaylist(playlistId: String, maxPages: Int = 100, throwOnTruncation: Bool = false) async throws -> Int {
-        let (_, snapshot) = try await fetchPlaylistRows(playlistId: playlistId, maxPages: maxPages, throwOnTruncation: throwOnTruncation)
+        let rows = try await fetchRows(playlistId: playlistId, maxPages: maxPages, throwOnTruncation: throwOnTruncation) { row in
+            StoredRow(
+                videoId: Self.videoId(inRow: row),
+                setVideoId: row.at(
+                    "musicResponsiveListItemRenderer", "navigationEndpoint", "watchEndpoint", "playlistSetVideoId"
+                )?.string,
+                song: LibraryBrowseParser.parseSong(row)
+            )
+        }.rows
         let browseId = Self.requestBrowseId(for: playlistId)
         let existing = try await store.fetchPlaylist(id: playlistId)
         let entity = SyncPlaylist.merging(
@@ -25,33 +40,28 @@ public actor PlaylistDetailService {
             id: playlistId,
             browseId: browseId,
             name: "Playlist",
-            remoteSongCount: snapshot.count
+            remoteSongCount: rows.count
         )
         try await store.savePlaylist(entity)
 
         // Clear existing song mappings and re-insert
         try await store.deleteMapsForPlaylist(playlistId: playlistId)
         var skipped = 0
-        for (index, rawItem) in snapshot.enumerated() {
-            guard let renderer = rawItem["musicResponsiveListItemRenderer"] as? [String: Any],
-                  let videoId = Self.playlistRowVideoId(renderer) else {
+        for (index, row) in rows.enumerated() {
+            guard let videoId = row.videoId else {
                 skipped += 1
                 continue
             }
-            let nav = renderer["navigationEndpoint"] as? [String: Any]
-            let watch = nav?["watchEndpoint"] as? [String: Any]
-            let setVideoId = watch?["playlistSetVideoId"] as? String
-
-            if let songItem = LibraryBrowseParser.parseSong(rawItem) {
+            if let song = row.song {
                 let existing = try await store.fetchSong(id: videoId)
                 let entity = SyncSong.merging(
                     existing: existing,
                     id: videoId,
-                    title: songItem.title,
-                    artistName: songItem.artists.first,
-                    albumName: songItem.album,
-                    duration: songItem.duration,
-                    thumbnailUrl: songItem.thumbnailUrl
+                    title: song.title,
+                    artistName: song.artists.first,
+                    albumName: song.album,
+                    duration: song.duration,
+                    thumbnailUrl: song.thumbnailUrl
                 )
                 try await store.saveSong(entity)
             }
@@ -60,93 +70,114 @@ public actor PlaylistDetailService {
                 playlistId: playlistId,
                 songId: videoId,
                 position: index,
-                setVideoId: setVideoId
+                setVideoId: row.setVideoId
             ))
         }
         if skipped > 0 {
-            SwiftyTubeLog.debug("fetchPlaylist \(playlistId): skipped \(skipped)/\(snapshot.count) rows without video id")
+            SwiftyTubeLog.debug("fetchPlaylist \(playlistId): skipped \(skipped)/\(rows.count) rows without video id")
         }
-        return snapshot.count
+        return rows.count
     }
 
-    /// All raw track rows across every page, plus the first page's JSON for
-    /// header parsing. Markers are stripped; each row carries a
-    /// `musicResponsiveListItemRenderer`. With `throwOnTruncation`, a repeat
-    /// token or page cap throws instead of returning partial rows — sync
-    /// callers must not sweep against a truncated snapshot.
-    /// `onPage` is invoked after every page's rows are extracted (first page
-    /// included), letting callers render progress before the full playlist
-    /// has been fetched.
-    /// Refetches once when the header lists songs but no row has a video id, then throws rather than return an empty playlist
+    /// The header and the songs of every page, each page read as it arrives
+    /// - Parameter throwOnTruncation: Throws on a repeated token or the page cap instead of returning some of the songs
+    /// - Parameter onPage: Called with each page's songs, to show progress on a long playlist
+    /// - Throws: Also when the header lists songs but no page has any, after a second try
+    public func playlistPage(
+        playlistId: String,
+        maxPages: Int = 100,
+        throwOnTruncation: Bool = false,
+        onPage: (([YouTubeMusicSong]) async -> Void)? = nil
+    ) async throws -> YouTubeMusicPlaylistPage {
+        let (firstPage, songs) = try await fetchRows(
+            playlistId: playlistId, maxPages: maxPages, throwOnTruncation: throwOnTruncation,
+            onPage: { _, songs in await onPage?(songs.compactMap { $0 }) },
+            read: { $0["musicResponsiveListItemRenderer"].flatMap(YouTubeMusicItemParser.song) }
+        )
+        return YouTubeMusicPlaylistParser.page(firstPage: firstPage, songs: songs.compactMap { $0 })
+    }
+
+    /// The first page and every page's track rows as dictionaries, for a row parser of your own; `playlistPage` is faster
+    /// - Parameter throwOnTruncation: Throws on a repeated token or the page cap instead of returning some of the rows
+    /// - Parameter onPage: Called with each page and its rows
+    @available(*, deprecated, renamed: "playlistPage")
     public func fetchPlaylistRows(
         playlistId: String,
         maxPages: Int = 100,
         throwOnTruncation: Bool = false,
         onPage: (([String: Any], [[String: Any]]) async -> Void)? = nil
     ) async throws -> (firstPage: [String: Any], rows: [[String: Any]]) {
-        let fetched = try await fetchAllRows(
-            playlistId: playlistId, maxPages: maxPages, throwOnTruncation: throwOnTruncation, onPage: onPage
+        let (firstPage, rows) = try await fetchRows(
+            playlistId: playlistId, maxPages: maxPages, throwOnTruncation: throwOnTruncation,
+            onPage: { page, rows in await onPage?(page.dictionary ?? [:], rows) },
+            read: { $0.dictionary ?? [:] }
         )
-        guard let listed = Self.missingTrackCount(firstPage: fetched.firstPage, rows: fetched.rows) else { return fetched }
-        SwiftyTubeLog.notice("fetchPlaylist \(playlistId): header lists \(listed) songs but no row came back, retrying")
-        let retried = try await fetchAllRows(
-            playlistId: playlistId, maxPages: maxPages, throwOnTruncation: throwOnTruncation, onPage: onPage
-        )
-        if let listed = Self.missingTrackCount(firstPage: retried.firstPage, rows: retried.rows) {
+        return (firstPage.dictionary ?? [:], rows)
+    }
+
+    private typealias Rows<Row> = (firstPage: JSONNode, rows: [Row])
+
+    /// Refetches once when the header lists songs but no row has a video id, then throws rather than return an empty playlist
+    private func fetchRows<Row>(
+        playlistId: String,
+        maxPages: Int,
+        throwOnTruncation: Bool,
+        onPage: ((JSONNode, [Row]) async -> Void)? = nil,
+        read: (JSONNode) -> Row
+    ) async throws -> Rows<Row> {
+        for isRetry in [false, true] {
+            var hasTrack = false
+            let fetched = try await fetchAllRows(
+                playlistId: playlistId, maxPages: maxPages, throwOnTruncation: throwOnTruncation, onPage: onPage
+            ) { row in
+                hasTrack = hasTrack || Self.videoId(inRow: row) != nil
+                return read(row)
+            }
+            guard !hasTrack, let listed = YouTubeMusicPlaylistParser.headerSongCount(in: fetched.firstPage) else { return fetched }
+            guard isRetry else {
+                SwiftyTubeLog.notice("fetchPlaylist \(playlistId): header lists \(listed) songs but no row came back, retrying")
+                continue
+            }
             SwiftyTubeLog.error("fetchPlaylist \(playlistId): still no row for \(listed) listed songs")
-            if let dumpPath = Self.dumpDiagnosticJSON(playlistId: playlistId, json: retried.firstPage) {
+            if let dumpPath = Self.dumpDiagnosticJSON(playlistId: playlistId, page: fetched.firstPage) {
                 SwiftyTubeLog.error("fetchPlaylist \(playlistId): dumped response JSON to \(dumpPath)")
             }
             throw InnerTubeError.invalidResponseContent("playlist lists \(listed) songs but its page had none")
         }
-        return retried
-    }
-
-    /// The header's song count when it lists songs but no row has a video id
-    private static func missingTrackCount(firstPage: [String: Any], rows: [[String: Any]]) -> Int? {
-        let hasTrack = rows.contains { row in
-            (row["musicResponsiveListItemRenderer"] as? [String: Any]).flatMap(playlistRowVideoId) != nil
-        }
-        return hasTrack ? nil : YouTubeMusicPlaylistParser.headerSongCount(in: firstPage)
+        throw InnerTubeError.decodingFailed
     }
 
     /// Every page's rows, following continuations; throws when no page had a playlist shelf
-    private func fetchAllRows(
+    private func fetchAllRows<Row>(
         playlistId: String,
         maxPages: Int,
         throwOnTruncation: Bool,
-        onPage: (([String: Any], [[String: Any]]) async -> Void)?
-    ) async throws -> (firstPage: [String: Any], rows: [[String: Any]]) {
-        // Stored ids may already carry the prefix (library rows keep the
-        // endpoint's VL… id); blindly prepending yields VLVL… and the server
-        // answers with a content-less response.
-        let browseId = Self.requestBrowseId(for: playlistId)
-        var allItems: [[String: Any]] = []
+        onPage: ((JSONNode, [Row]) async -> Void)?,
+        read: (JSONNode) -> Row
+    ) async throws -> Rows<Row> {
+        var rows: [Row] = []
         var token: String?
         var seenTokens = Set<String>()
         var pages = 0
         var hadShelf = false
-        var firstPage: [String: Any]?
+        var firstPage: JSONNode?
         repeat {
             // Continuation requests carry only the token; resending browseId
             // makes the server ignore it and return page one again.
-            let json: [String: Any]
+            let page: JSONNode
             if let token {
-                json = try await client.browse(continuation: token)
+                page = try await client.browseNode(continuation: token)
             } else {
-                json = try await client.browse(browseId: browseId)
+                page = try await client.browseNode(browseId: Self.requestBrowseId(for: playlistId))
             }
-            if firstPage == nil {
-                firstPage = json
-            }
-            if let items = extractPlaylistItems(from: json) {
+            firstPage = firstPage ?? page
+            if let items = extractPlaylistItems(from: page) {
                 hadShelf = true
-                allItems += items
-                if let onPage {
-                    await onPage(json, items)
-                }
+                let pageRows = items.map(read)
+                rows += pageRows
+                await onPage?(page, pageRows)
             }
-            token = extractPlaylistContinuation(from: json)
+            token = extractPlaylistContinuation(from: page)
             pages += 1
             if let token, !seenTokens.insert(token).inserted {
                 if throwOnTruncation {
@@ -165,22 +196,27 @@ public actor PlaylistDetailService {
         } while token != nil
 
         guard hadShelf, let firstPage else {
-            let detail = Self.diagnoseNoShelf(in: firstPage ?? [:])
-            SwiftyTubeLog.error("fetchPlaylist \(playlistId): \(detail)")
-            if let prompt = Self.signInPromptText(in: firstPage ?? [:]) {
-                SwiftyTubeLog.error("fetchPlaylist \(playlistId): server sent a sign-in prompt (\(prompt)) — session not accepted")
-                throw InnerTubeError.sessionExpired
-            }
-            if let dumpPath = Self.dumpDiagnosticJSON(playlistId: playlistId, json: firstPage ?? [:]) {
-                SwiftyTubeLog.error("fetchPlaylist \(playlistId): dumped response JSON to \(dumpPath)")
-            }
-            throw InnerTubeError.invalidResponseContent("no playlist shelf in browse response (\(detail))")
+            throw Self.noShelfError(playlistId: playlistId, page: firstPage ?? .empty)
         }
-        return (firstPage, allItems)
+        return (firstPage, rows)
     }
 
-    static func dumpDiagnosticJSON(playlistId: String, json: [String: Any]) -> String? {
-        guard !json.isEmpty else { return nil }
+    /// Logs why a page had no playlist shelf
+    private static func noShelfError(playlistId: String, page: JSONNode) -> InnerTubeError {
+        let detail = diagnoseNoShelf(in: page)
+        SwiftyTubeLog.error("fetchPlaylist \(playlistId): \(detail)")
+        if let prompt = signInPromptText(in: page) {
+            SwiftyTubeLog.error("fetchPlaylist \(playlistId): server sent a sign-in prompt (\(prompt)) — session not accepted")
+            return .sessionExpired
+        }
+        if let dumpPath = dumpDiagnosticJSON(playlistId: playlistId, page: page) {
+            SwiftyTubeLog.error("fetchPlaylist \(playlistId): dumped response JSON to \(dumpPath)")
+        }
+        return .invalidResponseContent("no playlist shelf in browse response (\(detail))")
+    }
+
+    static func dumpDiagnosticJSON(playlistId: String, page: JSONNode) -> String? {
+        guard let json = page.dictionary, !json.isEmpty else { return nil }
         do {
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
                 ?? FileManager.default.temporaryDirectory
@@ -197,68 +233,30 @@ public actor PlaylistDetailService {
         }
     }
 
-    static func diagnoseNoShelf(in json: [String: Any]) -> String {
-        var parts: [String] = []
-        parts.append("keys=\(json.keys.sorted().joined(separator: ","))")
-        if let contents = json["contents"] as? [String: Any] {
-            parts.append("contentsKeys=\(contents.keys.sorted().joined(separator: ","))")
-        }
-        if let message = alertRendererText(in: json) {
-            parts.append("alertText=\(message)")
-        }
-        if let message = signInPromptText(in: json) {
-            parts.append("signInMessage=\(message)")
-        }
-        if let responseContext = json["responseContext"] as? [String: Any] {
-            let hasVisitor = responseContext["visitorData"] != nil
-            parts.append("responseVisitorData=\(hasVisitor ? "yes" : "no")")
+    static func diagnoseNoShelf(in page: JSONNode) -> String {
+        func keys(_ node: JSONNode) -> String { node.members.map(\.key).sorted().joined(separator: ",") }
+        var parts = ["keys=\(keys(page))"]
+        if let contents = page["contents"] { parts.append("contentsKeys=\(keys(contents))") }
+        if let message = alertRendererText(in: page) { parts.append("alertText=\(message)") }
+        if let message = signInPromptText(in: page) { parts.append("signInMessage=\(message)") }
+        if let context = page["responseContext"] {
+            parts.append("responseVisitorData=\(context["visitorData"] != nil ? "yes" : "no")")
         }
         return parts.joined(separator: " ")
     }
 
-    static func alertRendererText(in json: [String: Any]) -> String? {
-        var found: String?
-        func text(from renderer: [String: Any]) -> String? {
-            if let alert = renderer["alertRenderer"] as? [String: Any],
-               let text = InnerTubeJSON.runsText(alert["text"] as? [String: Any]) {
-                return text
-            }
-            if let alert = renderer["alertWithButtonRenderer"] as? [String: Any],
-               let text = InnerTubeJSON.runsText(alert["text"] as? [String: Any]) {
-                return text
-            }
-            return nil
-        }
-        if let alerts = json["alerts"] as? [[String: Any]] {
-            for alert in alerts where found == nil {
-                found = text(from: alert)
-            }
-        }
-        return found
+    static func alertRendererText(in page: JSONNode) -> String? {
+        page["alerts"].elements.compactMap { ($0["alertRenderer"] ?? $0["alertWithButtonRenderer"])?["text"]?.text }.first
     }
 
-    static func signInPromptText(in json: [String: Any]) -> String? {
-        var messageText: String?
-        var signInLinkFound = false
-        func walk(_ node: Any, depth: Int) {
-            guard depth < 24 else { return }
-            if let dict = node as? [String: Any] {
-                if let messageRenderer = dict["messageRenderer"] as? [String: Any], let text =
-                    InnerTubeJSON.runsText(messageRenderer["text"] as? [String: Any])
-                    ?? InnerTubeJSON.runsText(messageRenderer["subtext"] as? [String: Any]),
-                    messageText == nil {
-                    messageText = text
-                }
-                if dict["signInEndpoint"] != nil {
-                    signInLinkFound = true
-                }
-                for value in dict.values { walk(value, depth: depth + 1) }
-            } else if let array = node as? [Any] {
-                for value in array { walk(value, depth: depth + 1) }
-            }
+    static func signInPromptText(in page: JSONNode) -> String? {
+        guard page.contains("signInEndpoint") else { return nil }
+        var message: String?
+        page.forEach(["messageRenderer"]) { renderer, _ in
+            message = renderer["text"]?.text ?? renderer["subtext"]?.text
+            return message == nil
         }
-        walk(json, depth: 0)
-        return signInLinkFound ? (messageText ?? "sign-in prompt") : nil
+        return message ?? "sign-in prompt"
     }
 
     /// Endpoint browse id for a playlist, tolerating ids that already carry
@@ -267,186 +265,60 @@ public actor PlaylistDetailService {
         playlistId.hasPrefix("VL") ? playlistId : "VL\(playlistId)"
     }
 
-    private static func playlistRowVideoId(_ renderer: [String: Any]) -> String? {
-        if let videoId = renderer["videoId"] as? String, !videoId.isEmpty {
-            return videoId
-        }
-        if let itemData = renderer["playlistItemData"] as? [String: Any],
-           let videoId = itemData["videoId"] as? String, !videoId.isEmpty {
-            return videoId
-        }
-        if let nav = renderer["navigationEndpoint"] as? [String: Any],
-           let watch = nav["watchEndpoint"] as? [String: Any],
-           let videoId = watch["videoId"] as? String, !videoId.isEmpty {
-            return videoId
-        }
-        if let overlay = renderer["overlay"] as? [String: Any],
-           let overlayRenderer = overlay["musicItemThumbnailOverlayRenderer"] as? [String: Any],
-           let content = overlayRenderer["content"] as? [String: Any],
-           let playButton = content["musicPlayButtonRenderer"] as? [String: Any],
-           let nav = playButton["playNavigationEndpoint"] as? [String: Any],
-           let watch = nav["watchEndpoint"] as? [String: Any],
-           let videoId = watch["videoId"] as? String, !videoId.isEmpty {
-            return videoId
-        }
-        return nil
+    private static func videoId(inRow item: JSONNode) -> String? {
+        guard let row = item["musicResponsiveListItemRenderer"] else { return nil }
+        let ids = [
+            row["videoId"]?.string, row.at("playlistItemData", "videoId")?.string,
+            row.at("navigationEndpoint", "watchEndpoint", "videoId")?.string, YouTubeMusicItemParser.playButtonVideoId(of: row)
+        ]
+        return ids.lazy.compactMap { $0 }.first { !$0.isEmpty }
     }
 
-    func extractPlaylistItems(from json: [String: Any]) -> [[String: Any]]? {
-        let shelves = playlistShelves(from: json)
-        if !shelves.isEmpty {
-            var rows: [[String: Any]] = []
-            for shelf in shelves {
-                let contents = shelf["contents"] as? [[String: Any]] ?? []
-                rows += trackRows(contents)
-            }
-            return rows
-        }
-        // Continuation pages for large/private playlists arrive with no shelf
-        // at all: rows live in
-        // onResponseReceivedActions[].appendContinuationItemsAction.continuationItems.
-        let actionItems = continuationActionItems(from: json)
-        if !actionItems.isEmpty {
-            return trackRows(actionItems)
-        }
-        return nil
+    /// A page's track rows; nil when it has no list of them
+    func extractPlaylistItems(from page: JSONNode) -> [JSONNode]? {
+        let shelves = playlistShelves(in: page)
+        // Later pages of big or private playlists have rows but no shelf
+        let items = shelves.isEmpty ? continuationActionItems(in: page) : shelves.flatMap { Array($0["contents"].elements) }
+        if shelves.isEmpty, items.isEmpty { return nil }
+        // Page markers aren't tracks
+        return items.filter { $0["continuationItemRenderer"] == nil }
     }
 
-    func extractPlaylistContinuation(from json: [String: Any]) -> String? {
-        // Shelf-level tokens first: a sectionList-level token points at the
-        // next *section* (a carousel), not at more tracks, and following it
-        // strands large playlists at exactly page one.
-        if let token = shelfContinuationToken(in: playlistShelves(from: json)) {
-            return token
-        }
-        // Next-page token carried by a trailing continuationItemRenderer
-        // inside appendContinuationItemsAction continuationItems.
-        let actionItems = continuationActionItems(from: json)
-        if !actionItems.isEmpty,
-           let token = trailingContinuationToken(in: actionItems) {
-            return token
-        }
-        // Last resort: sectionList-level token. This usually addresses the
-        // next section rather than more tracks.
-        if let twoCol = (json["contents"] as? [String: Any])?["twoColumnBrowseResultsRenderer"] as? [String: Any],
-           let secondary = twoCol["secondaryContents"] as? [String: Any],
-           let sectionList = secondary["sectionListRenderer"] as? [String: Any],
-           let continuations = sectionList["continuations"] as? [[String: Any]],
-           let first = continuations.first,
-           let next = first["nextContinuationData"] as? [String: Any],
-           let token = next["continuation"] as? String {
-            return token
-        }
-        return nil
+    /// The next page's token. The section list's own is the last resort, as it usually leads to the next section, not more tracks
+    func extractPlaylistContinuation(from page: JSONNode) -> String? {
+        playlistShelves(in: page).lazy.compactMap { $0.nextContinuation ?? self.trailingContinuationToken(in: $0["contents"].elements) }.first
+            ?? trailingContinuationToken(in: continuationActionItems(in: page))
+            ?? page.at("contents", "twoColumnBrowseResultsRenderer", "secondaryContents", "sectionListRenderer")?.nextContinuation
     }
 
-    /// Every candidate track shelf in a playlist response, in priority order:
-    /// browse sections (tabbed single/two-column), two-column secondary
-    /// shelves, classic continuations.
-    private func playlistShelves(from json: [String: Any]) -> [[String: Any]] {
-        var shelves: [[String: Any]] = []
-        if let sections = BrowseLens.browseSections(json) {
-            for section in sections {
-                let unwrapped = (section["itemSectionRenderer"] as? [String: Any])
-                    .flatMap { ($0["contents"] as? [[String: Any]])?.first }
-                    ?? section
-                if let shelf = (unwrapped["musicPlaylistShelfRenderer"] as? [String: Any])
-                    ?? (unwrapped["musicShelfRenderer"] as? [String: Any]) {
-                    shelves.append(shelf)
-                }
-            }
-        }
-        shelves += twoColumnShelves(from: json)
-        if let continuationContents = json["continuationContents"] as? [String: Any] {
-            for key in ["musicPlaylistShelfContinuation", "musicShelfContinuation"] {
-                if let shelf = continuationContents[key] as? [String: Any] {
-                    shelves.append(shelf)
-                }
-            }
-        }
-        return shelves
+    /// Every list that can hold tracks: the first tab's, the second column's, then a continuation's
+    private func playlistShelves(in page: JSONNode) -> [JSONNode] {
+        let sections = (BrowseLens.browseSections(page) ?? []) + BrowseLens.secondarySections(page)
+        let next = page["continuationContents"]
+        return sections.compactMap { section in
+            let content = section.at("itemSectionRenderer", "contents").elements.first ?? section
+            return content["musicPlaylistShelfRenderer"] ?? content["musicShelfRenderer"]
+        } + [next?["musicPlaylistShelfContinuation"], next?["musicShelfContinuation"]].compactMap { $0 }
     }
 
-    /// First shelf-level continuation token, preferring `continuations[]`
-    /// over trailing markers within each shelf.
-    private func shelfContinuationToken(in shelves: [[String: Any]]) -> String? {
-        for shelf in shelves {
-            if let token = InnerTubeDecode.continuationToken(in: shelf) {
-                return token
-            }
-            if let token = trailingContinuationToken(in: shelf["contents"] as? [[String: Any]]) {
-                return token
-            }
+    private func continuationActionItems(in page: JSONNode) -> [JSONNode] {
+        [page["onResponseReceivedActions"], page["onResponseReceivedEndpoints"]].flatMap { actions in
+            actions.elements.flatMap { Array($0.at("appendContinuationItemsAction", "continuationItems").elements) }
         }
-        return nil
     }
 
-    /// Every song shelf from a twoColumnBrowseResultsRenderer response
-    /// (secondaryContents → sectionListRenderer), unwrapping
-    /// itemSectionRenderer wrappers like the detail parser does.
-    private func twoColumnShelves(from json: [String: Any]) -> [[String: Any]] {
-        guard let twoCol = (json["contents"] as? [String: Any])?["twoColumnBrowseResultsRenderer"] as? [String: Any],
-              let secondary = twoCol["secondaryContents"] as? [String: Any],
-              let sectionList = secondary["sectionListRenderer"] as? [String: Any],
-              let sections = sectionList["contents"] as? [[String: Any]] else { return [] }
-        var shelves: [[String: Any]] = []
-        for section in sections {
-            let unwrapped = (section["itemSectionRenderer"] as? [String: Any])
-                .flatMap { ($0["contents"] as? [[String: Any]])?.first }
-                ?? section
-            if let shelf = (unwrapped["musicPlaylistShelfRenderer"] as? [String: Any])
-                ?? (unwrapped["musicShelfRenderer"] as? [String: Any]) {
-                shelves.append(shelf)
-            }
-        }
-        return shelves
-    }
-
-    /// Rows delivered outside any shelf: later continuation pages arrive as
-    /// `onResponseReceivedActions[].appendContinuationItemsAction
-    /// .continuationItems` with no `continuationContents` at all.
-    private func continuationActionItems(from json: [String: Any]) -> [[String: Any]] {
-        let actions = (json["onResponseReceivedActions"] as? [[String: Any]] ?? [])
-            + (json["onResponseReceivedEndpoints"] as? [[String: Any]] ?? [])
-        var out: [[String: Any]] = []
-        for action in actions {
-            guard let append = action["appendContinuationItemsAction"] as? [String: Any],
-                  let items = append["continuationItems"] as? [[String: Any]] else { continue }
-            out += items
-        }
-        return out
-    }
-
-    /// Next-page token carried by a trailing `continuationItemRenderer`
-    /// (`continuationEndpoint.continuationCommand.token`, occasionally nested
-    /// in `commandExecutorCommand.commands[]` alongside other commands).
-    /// Shelf `continuations[]` are handled by InnerTubeDecode separately.
-    private func trailingContinuationToken(in items: [[String: Any]]?) -> String? {
-        guard let items else { return nil }
+    /// The token in a list's page marker, which sometimes sits among other commands
+    private func trailingContinuationToken(in items: some Sequence<JSONNode>) -> String? {
         for item in items {
-            guard let renderer = item["continuationItemRenderer"] as? [String: Any],
-                  let endpoint = renderer["continuationEndpoint"] as? [String: Any] else { continue }
-            if let command = endpoint["continuationCommand"] as? [String: Any],
-               let token = command["token"] as? String, !token.isEmpty {
+            guard let endpoint = item.at("continuationItemRenderer", "continuationEndpoint") else { continue }
+            if let token = endpoint.at("continuationCommand", "token")?.string, !token.isEmpty { return token }
+            for command in endpoint.at("commandExecutorCommand", "commands").elements {
+                guard let continuation = command["continuationCommand"],
+                      continuation["request"]?.string == "CONTINUATION_REQUEST_TYPE_BROWSE",
+                      let token = continuation["token"]?.string, !token.isEmpty else { continue }
                 return token
-            }
-            // Token nested in a commandExecutorCommand list.
-            if let executor = endpoint["commandExecutorCommand"] as? [String: Any],
-               let commands = executor["commands"] as? [[String: Any]] {
-                for command in commands {
-                    guard let continuation = command["continuationCommand"] as? [String: Any],
-                          let request = continuation["request"] as? String,
-                          request == "CONTINUATION_REQUEST_TYPE_BROWSE",
-                          let token = continuation["token"] as? String, !token.isEmpty else { continue }
-                    return token
-                }
             }
         }
         return nil
-    }
-
-    /// Drops `continuationItemRenderer` entries (page markers, not tracks).
-    private func trackRows(_ items: [[String: Any]]) -> [[String: Any]] {
-        items.filter { $0["continuationItemRenderer"] == nil }
     }
 }

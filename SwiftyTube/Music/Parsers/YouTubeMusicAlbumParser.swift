@@ -10,23 +10,20 @@ import Foundation
 /// Parses an album browse response (`MPREb_…`) into its header and tracks
 public enum YouTubeMusicAlbumParser: Sendable {
     /// Header from the responsive header, else the legacy detail header; tracks from the playlist or song shelves
-    public static func page(in json: [String: Any]) -> YouTubeMusicAlbumPage {
+    public static func page(in json: JSONNode) -> YouTubeMusicAlbumPage {
         var page = YouTubeMusicAlbumPage()
         let firstTabSection = BrowseLens.firstSectionItem(json)
 
-        if let header = firstTabSection?["musicResponsiveHeaderRenderer"] as? [String: Any] {
+        if let header = firstTabSection?["musicResponsiveHeaderRenderer"] {
             applyResponsiveHeader(header, to: &page)
         }
-        if page.title == nil,
-           let header = InnerTubeDecode.dict(at: ["header", "musicDetailHeaderRenderer"], in: json) {
+        if page.title == nil, let header = json.at("header", "musicDetailHeaderRenderer") {
             applyDetailHeader(header, to: &page)
         }
 
         // Canonical URL is `…/playlist?list=OLAK5uy_…`
-        if page.playlistId == nil,
-           let url = InnerTubeDecode.string(at: ["microformat", "microformatDataRenderer", "urlCanonical"], in: json),
-           let list = URLComponents(string: url)?.queryItems?.first(where: { $0.name == "list" })?.value {
-            page.playlistId = list
+        if page.playlistId == nil, let url = json.at("microformat", "microformatDataRenderer", "urlCanonical")?.string {
+            page.playlistId = URLComponents(string: url)?.queryItems?.first { $0.name == "list" }?.value
         }
 
         page.songs = songs(in: json, firstTabSection: firstTabSection, header: page)
@@ -34,84 +31,65 @@ public enum YouTubeMusicAlbumParser: Sendable {
         return page
     }
 
-    private static func applyResponsiveHeader(_ header: [String: Any], to page: inout YouTubeMusicAlbumPage) {
-        page.title = InnerTubeJSON.runsText(header["title"] as? [String: Any])
-        if let runs = InnerTubeDecode.array(at: ["straplineTextOne", "runs"], in: header) {
-            page.artists = ArtistCredits.parse(runs: runs)
-        }
-        if page.artists.isEmpty, let runs = InnerTubeDecode.array(at: ["subtitle", "runs"], in: header) {
-            page.artists = ArtistCredits.parse(runs: runs)
+    private static func applyResponsiveHeader(_ header: JSONNode, to page: inout YouTubeMusicAlbumPage) {
+        page.title = header["title"]?.text
+        page.artists = ArtistCredits.parse(runs: header.at("straplineTextOne", "runs").elements)
+        if page.artists.isEmpty {
+            page.artists = ArtistCredits.parse(runs: header.at("subtitle", "runs").elements)
         }
         applySecondSubtitle(header, to: &page)
-        page.thumbnailUrl = InnerTubeJSON.musicThumbnailURL(header)
+        page.thumbnailUrl = header.thumbnailURL
     }
 
-    private static func applyDetailHeader(_ header: [String: Any], to page: inout YouTubeMusicAlbumPage) {
-        page.title = InnerTubeJSON.runsText(header["title"] as? [String: Any]) ?? page.title
-        if let runs = InnerTubeDecode.array(at: ["subtitle", "runs"], in: header) {
-            page.artists += ArtistCredits.parse(runs: runs)
-        }
+    private static func applyDetailHeader(_ header: JSONNode, to page: inout YouTubeMusicAlbumPage) {
+        page.title = header["title"]?.text
+        page.artists += ArtistCredits.parse(runs: header.at("subtitle", "runs").elements)
         applySecondSubtitle(header, to: &page)
-        if page.thumbnailUrl == nil { page.thumbnailUrl = InnerTubeJSON.musicThumbnailURL(header) }
+        page.thumbnailUrl = page.thumbnailUrl ?? header.thumbnailURL
 
         // The play menu item carries the album's playlist
-        for item in InnerTubeDecode.array(at: ["menu", "menuRenderer", "items"], in: header) ?? [] {
-            if let playlistId = InnerTubeDecode.string(
-                at: ["menuNavigationItemRenderer", "navigationEndpoint", "watchEndpoint", "playlistId"],
-                in: item
-            ) {
-                page.playlistId = playlistId
-            }
+        for item in header.at("menu", "menuRenderer", "items").elements {
+            let endpoint = item.at("menuNavigationItemRenderer", "navigationEndpoint", "watchEndpoint")
+            page.playlistId = endpoint?["playlistId"]?.string ?? page.playlistId
         }
     }
 
     /// Year, track count and clock length from "2024 • 12 songs • 45:30"
-    private static func applySecondSubtitle(_ header: [String: Any], to page: inout YouTubeMusicAlbumPage) {
-        for run in InnerTubeDecode.array(at: ["secondSubtitle", "runs"], in: header) ?? [] {
-            guard let text = run["text"] as? String else { continue }
-            let trimmed = text.trimmingCharacters(in: .whitespaces)
-            if let year = YouTubeMusicItemParser.bareYear(trimmed) {
+    private static func applySecondSubtitle(_ header: JSONNode, to page: inout YouTubeMusicAlbumPage) {
+        for run in header.at("secondSubtitle", "runs").elements {
+            guard let text = run["text"]?.string?.trimmingCharacters(in: .whitespaces) else { continue }
+            if let year = YouTubeMusicItemParser.bareYear(text) {
                 page.year = year
-            } else if trimmed.contains("song") || trimmed.contains("Song")
-                        || trimmed.contains("track") || trimmed.contains("Track") {
-                if let count = firstNumber(in: trimmed) { page.songCount = count }
-            } else if trimmed.contains(":") {
-                page.duration = DurationFormat.parseClock(trimmed) ?? 0
+            } else if ["song", "Song", "track", "Track"].contains(where: { text.contains($0) }) {
+                if let count = firstNumber(in: text) { page.songCount = count }
+            } else if text.contains(":") {
+                page.duration = DurationFormat.parseClock(text) ?? 0
             }
         }
     }
 
     /// Tracks of a two-column page's secondary column (else its first tab section), or of every single-column section
-    private static func songs(in json: [String: Any], firstTabSection: [String: Any]?, header: YouTubeMusicAlbumPage) -> [YouTubeMusicSong] {
-        var shelves: [[String: Any]] = []
-        if let twoColumn = InnerTubeDecode.dict(at: ["contents", "twoColumnBrowseResultsRenderer"], in: json) {
-            shelves = InnerTubeDecode.array(at: ["secondaryContents", "sectionListRenderer", "contents"], in: twoColumn) ?? []
-            let songs = shelves.flatMap { shelfSongs($0, header: header) }
-            if songs.isEmpty, let firstTabSection {
-                return shelfSongs(firstTabSection, header: header)
-            }
-            return songs
+    private static func songs(in page: JSONNode, firstTabSection: JSONNode?, header: YouTubeMusicAlbumPage) -> [YouTubeMusicSong] {
+        guard page.at("contents", "twoColumnBrowseResultsRenderer") != nil else {
+            return (BrowseLens.browseSections(page) ?? []).flatMap { shelfSongs($0, header: header) }
         }
-        shelves = BrowseLens.browseSections(json) ?? []
-        return shelves.flatMap { shelfSongs($0, header: header) }
+        let songs = BrowseLens.secondarySections(page).flatMap { shelfSongs($0, header: header) }
+        return songs.isEmpty ? firstTabSection.map { shelfSongs($0, header: header) } ?? [] : songs
     }
 
     /// Track rows leave out the artwork, artists and album the header shows, so they take the album's
-    private static func shelfSongs(_ section: [String: Any], header: YouTubeMusicAlbumPage) -> [YouTubeMusicSong] {
+    private static func shelfSongs(_ section: JSONNode, header: YouTubeMusicAlbumPage) -> [YouTubeMusicSong] {
         // An item section wraps its shelves one level deeper
-        if let inner = InnerTubeDecode.array(at: ["itemSectionRenderer", "contents"], in: section) {
-            return inner.flatMap { shelfSongs($0, header: header) }
+        if let inner = section.at("itemSectionRenderer", "contents") {
+            return inner.elements.flatMap { shelfSongs($0, header: header) }
         }
-        // Music shelves may nest rows in `content.musicShelfContentsRenderer`
-        let rows = InnerTubeDecode.array(at: ["musicPlaylistShelfRenderer", "contents"], in: section)
-            ?? (section["musicShelfRenderer"] as? [String: Any]).map(YouTubeMusicShelfParser.shelfItemDicts)
-            ?? []
-        return rows.compactMap { row in
-            guard let renderer = row["musicResponsiveListItemRenderer"] as? [String: Any],
-                  var song = YouTubeMusicItemParser.song(renderer) else { return nil }
-            if song.thumbnailUrl == nil { song.thumbnailUrl = header.thumbnailUrl }
+        let rows = section.at("musicPlaylistShelfRenderer", "contents").map { Array($0.elements) }
+            ?? section["musicShelfRenderer"].map(YouTubeMusicShelfParser.shelfItems) ?? []
+        return YouTubeMusicPlaylistParser.songs(inRows: rows).map { song in
+            var song = song
+            song.thumbnailUrl = song.thumbnailUrl ?? header.thumbnailUrl
             if song.artists.isEmpty { song.artists = header.artists }
-            if song.album == nil { song.album = header.title }
+            song.album = song.album ?? header.title
             return song
         }
     }

@@ -46,7 +46,7 @@ struct StreamingCoverageTests {
             "videoId": "v",
             "watchEndpointMusicSupportedConfigs": ["watchEndpointMusicConfig": ["musicVideoType": "MUSIC_VIDEO_TYPE_ATV"]]
         ]]]
-        #expect(VideoAvailability.rowMusicVideoType(atv) == "MUSIC_VIDEO_TYPE_ATV")
+        #expect(VideoAvailability.rowMusicVideoType(.converted(atv)) == "MUSIC_VIDEO_TYPE_ATV")
         let flex: [String: Any] = ["flexColumns": [[
             "musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [
                 ["text": "Song", "navigationEndpoint": ["watchEndpoint": [
@@ -55,9 +55,9 @@ struct StreamingCoverageTests {
                 ]]]
             ]]]
         ]]]
-        #expect(VideoAvailability.rowMusicVideoType(flex) == "MUSIC_VIDEO_TYPE_OMV")
-        #expect(VideoAvailability.rowMusicVideoType([:]) == nil)
-        #expect(VideoAvailability.rowMusicVideoType(["navigationEndpoint": ["browseEndpoint": ["browseId": "UCx"]]]) == nil)
+        #expect(VideoAvailability.rowMusicVideoType(.converted(flex)) == "MUSIC_VIDEO_TYPE_OMV")
+        #expect(VideoAvailability.rowMusicVideoType(.empty) == nil)
+        #expect(VideoAvailability.rowMusicVideoType(.converted(["navigationEndpoint": ["browseEndpoint": ["browseId": "UCx"]]])) == nil)
     }
 
     @Test("Row type decides without network")

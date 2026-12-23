@@ -45,7 +45,7 @@ struct LiveProbeTests {
         // requests went to www.youtube.com, not music.youtube.com.
         let ytClient = InnerTubeClient(config: .youtube, auth: auth)
 
-        let next = try await ytClient.next(videoId: vid, client: .web)
+        let next = try await ytClient.nextNode(videoId: vid, client: .web)
         let watch = YouTubeWatchParser.watch(in: next, videoId: vid)
         let cid = try #require(watch.video?.channelId)
         print("channel=\(cid)")
@@ -81,8 +81,8 @@ struct LiveProbeTests {
 
         // dump subscribeButton endpoint params before subscribing
         var subscribeParams: String?
-        if let pre = try? await ytClient.next(videoId: s.videoId, client: .web) {
-            var stack: [Any] = [pre]
+        if let pre = try? await ytClient.nextNode(videoId: s.videoId, client: .web) {
+            var stack: [Any] = [pre.dictionary ?? [:]]
             while let node = stack.popLast() {
                 if let dict = node as? [String: Any] {
                     for key in ["subscribeEndpoint", "unsubscribeEndpoint"] {
@@ -105,8 +105,8 @@ struct LiveProbeTests {
 
         // channel page while unsubscribed → subscribeEndpoint params
         var browseParams: String?
-        if let ch = try? await ytClient.browse(browseId: s.channelId, client: .web) {
-            var stack: [Any] = [ch]
+        if let ch = try? await ytClient.browseNode(browseId: s.channelId, client: .web) {
+            var stack: [Any] = [ch.dictionary ?? [:]]
             while let node = stack.popLast() {
                 if let dict = node as? [String: Any] {
                     if let ep = dict["subscribeEndpoint"] as? [String: Any], browseParams == nil {
@@ -125,8 +125,8 @@ struct LiveProbeTests {
         try? await Task.sleep(nanoseconds: 20_000_000_000)
 
         // dump every modifyChannelNotificationPreferenceEndpoint node
-        if let next = try? await ytClient.next(videoId: s.videoId, client: .web) {
-            var stack: [Any] = [next]
+        if let next = try? await ytClient.nextNode(videoId: s.videoId, client: .web) {
+            var stack: [Any] = [next.dictionary ?? [:]]
             var i = 0
             while let node = stack.popLast() {
                 if let dict = node as? [String: Any] {

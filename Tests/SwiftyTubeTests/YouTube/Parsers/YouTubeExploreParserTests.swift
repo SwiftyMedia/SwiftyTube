@@ -10,17 +10,12 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 // Shapes from signed-out responses (Dec 2026), trimmed
 @Suite("Explore pages")
 struct YouTubeExploreParserTests {
     @Test("Shelves keep their order and full-list link, and skip ones of posts")
     func shelves() {
-        let page = YouTubeExploreParser.page(in: jsonObject(#"""
+        let page = YouTubeExploreParser.page(in: jsonNode(#"""
         { "contents": { "sections": [
             { "richShelfRenderer": {
                 "title": { "runs": [{ "text": "Live" }] },
@@ -54,7 +49,7 @@ struct YouTubeExploreParserTests {
 
     @Test("Music's mixes, games and podcast creators each fill a shelf")
     func otherKinds() {
-        let page = YouTubeExploreParser.page(in: jsonObject(#"""
+        let page = YouTubeExploreParser.page(in: jsonNode(#"""
         { "contents": { "sections": [
             { "richShelfRenderer": { "title": { "runs": [{ "text": "All The Hits" }] }, "contents": [{ "richItemRenderer": { "content": {
                 "lockupViewModel": {
@@ -97,7 +92,7 @@ struct YouTubeExploreParserTests {
 
     @Test("A page without shelves is one list with a next page")
     func plainList() {
-        let page = YouTubeExploreParser.page(in: jsonObject(#"""
+        let page = YouTubeExploreParser.page(in: jsonNode(#"""
         { "contents": { "richGridRenderer": { "contents": [
             { "richItemRenderer": { "content": { "videoRenderer": { "videoId": "a", "title": { "runs": [{ "text": "A" }] } } } } },
             { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "next" } } } }
@@ -110,7 +105,7 @@ struct YouTubeExploreParserTests {
 
     @Test("A lone shelf shares its page with the loose grid below it")
     func shelfAndGrid() {
-        let page = YouTubeExploreParser.page(in: jsonObject(#"""
+        let page = YouTubeExploreParser.page(in: jsonNode(#"""
         { "contents": { "richGridRenderer": { "contents": [
             { "richSectionRenderer": { "content": { "richShelfRenderer": {
                 "title": { "runs": [{ "text": "Trending" }] },
@@ -136,7 +131,7 @@ struct YouTubeExploreParserTests {
             } } }
             """#
         }
-        let page = YouTubeExploreParser.page(in: jsonObject(#"""
+        let page = YouTubeExploreParser.page(in: jsonNode(#"""
         { "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [
             \#(tab("Home")),
             { "tabRenderer": { "title": "Live", "selected": true, "content": { "shelfRenderer": {
@@ -153,7 +148,7 @@ struct YouTubeExploreParserTests {
 
     @Test("The next part of a list")
     func continuation() {
-        let page = YouTubeExploreParser.page(in: jsonObject(#"""
+        let page = YouTubeExploreParser.page(in: jsonNode(#"""
         { "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [
             { "richItemRenderer": { "content": { "videoRenderer": { "videoId": "b", "title": { "runs": [{ "text": "B" }] } } } } }
         ] } }] }

@@ -532,52 +532,29 @@ public actor MutationService {
 extension MutationService {
     // MARK: - Playlist resolution (albums / podcasts)
 
-    /// First `likeEndpoint.target.playlistId` found anywhere in the JSON.
-    /// Album detail pages target `OLAK…` playlists; podcast shows target the
-    /// show's `PL…` playlist. Episodes use `videoId` targets, so they are
-    /// skipped naturally.
-    static func likeEndpointPlaylistId(in value: Any) -> String? {
-        var stack: [Any] = [value]
-        while let node = stack.popLast() {
-            if let dict = node as? [String: Any] {
-                if let like = dict["likeEndpoint"] as? [String: Any],
-                   let target = like["target"] as? [String: Any],
-                   let pid = target["playlistId"] as? String, !pid.isEmpty {
-                    return pid
-                }
-                stack.append(contentsOf: dict.values)
-            } else if let array = node as? [Any] {
-                stack.append(contentsOf: array)
-            }
-        }
-        return nil
+    /// The page's own playlist: its URL names it, else its header's save button does.
+    /// Other save buttons on the page belong to other albums, such as "More by" ones
+    private static func ownPlaylistId(in page: JSONNode, prefix: String) -> String? {
+        let header = page["header"] ?? BrowseLens.firstSectionItem(page)
+        let saved = header?.first("likeEndpoint") { $0.at("target", "playlistId") != nil }?.at("target", "playlistId")?.string
+        return [canonicalPlaylistId(in: page), saved].compactMap { $0 }.first { $0.hasPrefix(prefix) }
     }
 
     /// The playlist id in the page's canonical/applink URLs (`?list=…`).
-    static func canonicalPlaylistId(in json: [String: Any]) -> String? {
-        guard let microformat = json["microformat"] as? [String: Any],
-              let renderer = microformat["microformatDataRenderer"] as? [String: Any] else {
-            return nil
-        }
-        for key in ["urlCanonical", "urlApplinksWeb", "urlApplinksIos", "urlApplinksAndroid"] {
-            guard let url = renderer[key] as? String,
-                  let components = URLComponents(string: url),
-                  let list = components.queryItems?.first(where: { $0.name == "list" })?.value,
-                  !list.isEmpty else { continue }
+    static func canonicalPlaylistId(in page: JSONNode) -> String? {
+        let urls = page.at("microformat", "microformatDataRenderer")
+        for key: StaticString in ["urlCanonical", "urlApplinksWeb", "urlApplinksIos", "urlApplinksAndroid"] {
+            guard let components = urls?[key]?.string.flatMap(URLComponents.init(string:)),
+                  let list = components.queryItems?.first(where: { $0.name == "list" })?.value, !list.isEmpty else { continue }
             return list
         }
         return nil
     }
 
+    static func albumPlaylistId(in page: JSONNode) -> String? { ownPlaylistId(in: page, prefix: "OLAK") }
+
     private func albumPlaylistId(browseId: String) async throws -> String? {
-        let json = try await client.browse(browseId: browseId)
-        if let pid = Self.likeEndpointPlaylistId(in: json), pid.hasPrefix("OLAK") {
-            return pid
-        }
-        if let pid = Self.canonicalPlaylistId(in: json), pid.hasPrefix("OLAK") {
-            return pid
-        }
-        return nil
+        Self.albumPlaylistId(in: try await client.browseNode(browseId: browseId))
     }
 
     // MARK: - Podcasts
@@ -593,24 +570,15 @@ extension MutationService {
         return nil
     }
 
-    /// Fallback for non-canonical browse ids: read the show's save-toggle
-    /// `likeEndpoint` or canonical playlist URL from a browse response.
-    static func podcastPlaylistId(in json: [String: Any]) -> String? {
-        if let pid = likeEndpointPlaylistId(in: json), pid.hasPrefix("PL") {
-            return pid
-        }
-        if let pid = canonicalPlaylistId(in: json), pid.hasPrefix("PL") {
-            return pid
-        }
-        return nil
-    }
+    /// For browse ids that don't hold the playlist's
+    static func podcastPlaylistId(in page: JSONNode) -> String? { ownPlaylistId(in: page, prefix: "PL") }
 
     private func podcastPlaylistId(browseId: String) async throws -> String? {
         if let direct = Self.podcastPlaylistId(fromBrowseId: browseId) {
             return direct
         }
-        let json = try await client.browse(browseId: browseId)
-        return Self.podcastPlaylistId(in: json)
+        let page = try await client.browseNode(browseId: browseId)
+        return Self.podcastPlaylistId(in: page)
     }
 
     public func subscribePodcast(

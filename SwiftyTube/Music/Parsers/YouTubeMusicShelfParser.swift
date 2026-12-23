@@ -25,79 +25,44 @@ public struct YouTubeMusicSongShelf: Sendable, Hashable {
 /// `YouTubeMusicSongShelf`; rows parse through `LibraryBrowseParser` so
 /// shelf songs get the same `ParsedSong` shape as library rows.
 public enum YouTubeMusicShelfParser: Sendable {
-    /// All song-bearing shelves in document order.
-    public static func songShelves(in json: [String: Any]) -> [YouTubeMusicSongShelf] {
-        var shelves: [YouTubeMusicSongShelf] = []
-        YouTubeFeedParser.walk(json) { renderer, key in
-            guard key == "musicShelfRenderer" else { return }
-            let songs = shelfSongs(renderer)
-            guard !songs.isEmpty else { return }
-            shelves.append(YouTubeMusicSongShelf(
-                title: shelfTitle(renderer),
-                songs: songs
-            ))
+    /// Every shelf with songs, in page order
+    public static func songShelves(in page: JSONNode) -> [YouTubeMusicSongShelf] {
+        shelves(in: page).compactMap { shelf in
+            let songs = shelfItems(shelf).compactMap { item in
+                LibraryBrowseParser.parseSong(item) ?? item["playlistPanelVideoRenderer"].flatMap(YouTubeMusicQueueParser.panelSong)
+            }
+            return songs.isEmpty ? nil : YouTubeMusicSongShelf(title: shelfTitle(shelf), songs: songs)
+        }
+    }
+
+    /// The songs of every shelf, such as an album's tracks or an artist's "Songs"
+    public static func songs(in page: JSONNode) -> [ParsedSong] {
+        songShelves(in: page).flatMap(\.songs)
+    }
+
+    /// The song rows of every shelf in page order, for apps with a row parser of their own; album and artist cards are left out
+    public static func songItems(in page: JSONNode) -> [JSONNode] {
+        shelves(in: page).flatMap(shelfItems).filter {
+            $0["musicResponsiveListItemRenderer"] != nil || $0["playlistPanelVideoRenderer"] != nil
+        }
+    }
+
+    private static func shelves(in page: JSONNode) -> [JSONNode] {
+        var shelves: [JSONNode] = []
+        page.forEach(["musicShelfRenderer"]) { shelf, _ in
+            shelves.append(shelf)
+            return true
         }
         return shelves
     }
 
-    /// Flattened songs across every shelf (album tracklists, artist "Songs").
-    public static func songs(in json: [String: Any]) -> [ParsedSong] {
-        songShelves(in: json).flatMap(\.songs)
+    private static func shelfTitle(_ shelf: JSONNode) -> String? {
+        if let title = shelf["title"], title.string != "" { return title.text }
+        return (shelf.at("header", "musicShelfHeaderRenderer") ?? shelf["musicShelfHeaderRenderer"])?["title"]?.text
     }
 
-    /// Raw song-row dicts (`musicResponsiveListItemRenderer` /
-    /// `playlistPanelVideoRenderer` wrappers) across every shelf, in
-    /// document order. Album/artist shelves use `musicTwoRowItemRenderer`
-    /// and are excluded. For apps that keep their own row parser instead
-    /// of `ParsedSong`.
-    public static func songItems(in json: [String: Any]) -> [[String: Any]] {
-        var items: [[String: Any]] = []
-        YouTubeFeedParser.walk(json) { renderer, key in
-            guard key == "musicShelfRenderer" else { return }
-            for item in shelfItemDicts(renderer)
-            where item["musicResponsiveListItemRenderer"] != nil
-                || item["playlistPanelVideoRenderer"] != nil {
-                items.append(item)
-            }
-        }
-        return items
-    }
-
-    private static func shelfTitle(_ renderer: [String: Any]) -> String? {
-        if let title = renderer["title"] as? [String: Any] {
-            return InnerTubeJSON.runsText(title)
-        }
-        if let title = renderer["title"] as? String, !title.isEmpty { return title }
-        let header = renderer["header"] as? [String: Any]
-        let shelfHeader = header?["musicShelfHeaderRenderer"] as? [String: Any]
-            ?? renderer["musicShelfHeaderRenderer"] as? [String: Any]
-        if let title = shelfHeader?["title"] as? [String: Any] {
-            return InnerTubeJSON.runsText(title)
-        }
-        return shelfHeader?["title"] as? String
-    }
-
-    /// Item dicts inside a shelf's `content.musicShelfContentsRenderer`
-    /// (new shape) or top-level `contents` (old shape).
-    static func shelfItemDicts(_ renderer: [String: Any]) -> [[String: Any]] {
-        let contents = (renderer["content"] as? [String: Any])?["musicShelfContentsRenderer"]
-            as? [String: Any]
-        return [
-            contents?["contents"] as? [[String: Any]],
-            renderer["contents"] as? [[String: Any]]
-        ].compactMap { $0 }.flatMap { $0 }
-    }
-
-    private static func shelfSongs(_ renderer: [String: Any]) -> [ParsedSong] {
-        var songs: [ParsedSong] = []
-        for item in shelfItemDicts(renderer) {
-            if let song = LibraryBrowseParser.parseSong(item) {
-                songs.append(song)
-            } else if let panel = item["playlistPanelVideoRenderer"] as? [String: Any],
-                      let song = YouTubeMusicQueueParser.panelSong(panel) {
-                songs.append(song)
-            }
-        }
-        return songs
+    /// A shelf's rows, in `content.musicShelfContentsRenderer` or right under it
+    static func shelfItems(_ shelf: JSONNode) -> [JSONNode] {
+        Array(shelf.at("content", "musicShelfContentsRenderer", "contents").elements) + shelf["contents"].elements
     }
 }

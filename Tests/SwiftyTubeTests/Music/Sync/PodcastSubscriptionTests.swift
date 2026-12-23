@@ -77,7 +77,7 @@ struct PodcastSubscriptionTests {
         ]
 
         #expect(
-            MutationService.podcastPlaylistId(in: json)
+            MutationService.podcastPlaylistId(in: .converted(json))
                 == "PLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T"
         )
     }
@@ -92,9 +92,22 @@ struct PodcastSubscriptionTests {
             ]
         ]
         #expect(
-            MutationService.podcastPlaylistId(in: json)
+            MutationService.podcastPlaylistId(in: .converted(json))
                 == "PLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T"
         )
+    }
+
+    @Test("An album page's playlist is its own, never one listed under More by", arguments: [true, false])
+    func albumIgnoresOtherAlbums(hasURL: Bool) {
+        func save(_ id: String) -> String { #"{"menu": {"likeEndpoint": {"target": {"playlistId": "\#(id)"}}}}"# }
+        let url = hasURL ? "https://music.youtube.com/playlist?list=OLAKown" : ""
+        let page = jsonNode(#"""
+        {"contents": {"twoColumnBrowseResultsRenderer": {
+          "secondaryContents": {"sectionListRenderer": {"contents": [\#(save("OLAKother"))]}},
+          "tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [\#(save("OLAKown"))]}}}}]
+        }}, "microformat": {"microformatDataRenderer": {"urlCanonical": "\#(url)"}}}
+        """#)
+        #expect(MutationService.albumPlaylistId(in: page) == "OLAKown")
     }
 
     @Test("A page without a podcast playlist resolves to nil")
@@ -122,7 +135,7 @@ struct PodcastSubscriptionTests {
                 ]
             ]
         ]
-        #expect(MutationService.podcastPlaylistId(in: json) == nil)
+        #expect(MutationService.podcastPlaylistId(in: .converted(json)) == nil)
     }
 
     @Test("Subscribe and unsubscribe rate the show playlist, never a channel")

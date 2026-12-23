@@ -17,13 +17,13 @@ public extension InnerTubeClient {
         continuation: String? = nil,
         client: YouTubeClient? = nil
     ) async throws -> YouTubeHistoryPage {
-        let json = try await browse(
+        let page = try await browseNode(
             browseId: YouTubeFeeds.history,
             query: continuation == nil ? query : nil,
             continuation: continuation,
             client: client
         )
-        return YouTubeHistoryParser.page(in: json)
+        return YouTubeHistoryParser.page(in: page)
     }
 
     /// Removes one history row via its "Remove from watch history" feedback
