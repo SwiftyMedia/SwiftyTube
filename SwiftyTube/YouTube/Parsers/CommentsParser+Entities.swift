@@ -11,66 +11,51 @@ extension CommentsParser {
     /// The entities a comments response ships under `frameworkUpdates`,
     /// by key
     struct Entities {
-        var comments: [String: [String: Any]]
-        var toolbarStates: [String: [String: Any]]
-        var toolbarSurfaces: [String: [String: Any]]
+        var comments: [String: JSONNode] = [:]
+        /// The keys of `comments` in YouTube's order
+        var commentIds: [String] = []
+        var toolbarStates: [String: JSONNode] = [:]
+        var toolbarSurfaces: [String: JSONNode] = [:]
         /// `commentSurfaceEntityPayload`s, which carry image attachments
-        var commentSurfaces: [String: [String: Any]]
+        var commentSurfaces: [String: JSONNode] = [:]
     }
 
-    static func buildEntities(from json: [String: Any]) -> Entities {
-        let mutations =
-            dictionary(json, "frameworkUpdates", "entityBatchUpdate")?["mutations"] as? [[String: Any]]
-            ?? []
-        var comments: [String: [String: Any]] = [:]
-        var toolbarStates: [String: [String: Any]] = [:]
-        var toolbarSurfaces: [String: [String: Any]] = [:]
-        var commentSurfaces: [String: [String: Any]] = [:]
+    static func buildEntities(from page: JSONNode) -> Entities {
+        var entities = Entities()
+        for mutation in page.at("frameworkUpdates", "entityBatchUpdate", "mutations").elements {
+            guard let payload = mutation["payload"] else { continue }
+            func key(_ entity: JSONNode) -> String? { entity["key"]?.string ?? mutation["entityKey"]?.string }
 
-        for mutation in mutations {
-            guard let payload = mutation["payload"] as? [String: Any] else { continue }
-            if let comment = payload["commentEntityPayload"] as? [String: Any],
-               let id = dictionary(comment, "properties")?["commentId"] as? String {
-                comments[id] = comment
+            if let comment = payload["commentEntityPayload"], let id = comment.at("properties", "commentId")?.string {
+                if entities.comments.updateValue(comment, forKey: id) == nil { entities.commentIds.append(id) }
             }
-            if let toolbar = payload["engagementToolbarStateEntityPayload"] as? [String: Any] {
-                let key = (toolbar["key"] as? String) ?? (mutation["entityKey"] as? String)
-                if let key { toolbarStates[key] = toolbar }
+            if let toolbar = payload["engagementToolbarStateEntityPayload"], let key = key(toolbar) {
+                entities.toolbarStates[key] = toolbar
             }
-            if let surface = payload["engagementToolbarSurfaceEntityPayload"] as? [String: Any] {
-                let key = (surface["key"] as? String) ?? (mutation["entityKey"] as? String)
-                if let key { toolbarSurfaces[key] = surface }
+            if let surface = payload["engagementToolbarSurfaceEntityPayload"], let key = key(surface) {
+                entities.toolbarSurfaces[key] = surface
             }
-            if let surface = payload["commentSurfaceEntityPayload"] as? [String: Any] {
-                let key = (surface["key"] as? String) ?? (mutation["entityKey"] as? String)
-                if let key { commentSurfaces[key] = surface }
+            if let surface = payload["commentSurfaceEntityPayload"], let key = key(surface) {
+                entities.commentSurfaces[key] = surface
             }
         }
-        return Entities(
-            comments: comments,
-            toolbarStates: toolbarStates,
-            toolbarSurfaces: toolbarSurfaces,
-            commentSurfaces: commentSurfaces
-        )
+        return entities
     }
 
     /// The GIF under a comment: the largest source of its
     /// `commentImageAttachmentViewModel`
-    static func imageAttachment(in surface: [String: Any]?) -> CommentImage? {
-        guard let attachment = dictionary(surface ?? [:], "imageAttachmentViewModel", "commentImageAttachmentViewModel"),
-              let image = attachment["image"] as? [String: Any],
-              let sources = image["sources"] as? [[String: Any]] else { return nil }
-        let best = sources.max { ($0["width"] as? Int ?? 0) < ($1["width"] as? Int ?? 0) }
-        guard let urlString = best?["url"] as? String,
-              let url = URL(string: urlString.hasPrefix("//") ? "https:\(urlString)" : urlString),
-              url.scheme != nil else { return nil }
+    static func imageAttachment(in surface: JSONNode?) -> CommentImage? {
+        let attachment = surface?.at("imageAttachmentViewModel", "commentImageAttachmentViewModel")
+        let image = attachment?["image"]
+        let best = (image?["sources"]).elements.max { ($0["width"]?.int ?? 0) < ($1["width"]?.int ?? 0) }
+        guard let link = best?["url"]?.string,
+              let url = URL(string: link.hasPrefix("//") ? "https:\(link)" : link), url.scheme != nil else { return nil }
 
-        let width = attachment["width"] as? Int ?? best?["width"] as? Int
-        let height = attachment["height"] as? Int ?? best?["height"] as? Int
-        let aspectRatio = (attachment["aspectRatio"] as? Double)
-            ?? (attachment["aspectRatio"] as? Int).map(Double.init)
+        let width = attachment?["width"]?.int ?? best?["width"]?.int
+        let height = attachment?["height"]?.int ?? best?["height"]?.int
+        let aspectRatio = attachment?["aspectRatio"]?.double
             ?? width.flatMap { width in height.flatMap { $0 > 0 ? Double(width) / Double($0) : nil } }
-        let format = image["imageFormatHint"] as? String ?? ""
+        let format = image?["imageFormatHint"]?.string ?? ""
         return CommentImage(
             url: url,
             width: width,

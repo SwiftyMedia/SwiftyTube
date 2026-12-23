@@ -21,17 +21,16 @@ public struct YouTubePlaylistPanel: Sendable {
 
 public enum YouTubePlaylistPanelParser {
     /// The panel in a `next` response sent a `playlistId`; nil when the video isn't playing from one
-    public static func panel(in json: [String: Any]) -> YouTubePlaylistPanel? {
-        guard let panel = InnerTubeDecode.dict(
-            at: ["contents", "twoColumnWatchNextResults", "playlist", "playlist"], in: json
-        ), let playlistId = panel["playlistId"] as? String else { return nil }
-        let videos = YouTubeFeedParser.videos(in: ["contents": panel["contents"] ?? []])
+    public static func panel(in page: JSONNode) -> YouTubePlaylistPanel? {
+        guard let panel = page.at("contents", "twoColumnWatchNextResults", "playlist", "playlist"),
+              let playlistId = panel["playlistId"]?.string else { return nil }
+        let videos = panel["contents"].map { YouTubeFeedParser.videos(in: $0) } ?? []
         return YouTubePlaylistPanel(
             playlistId: playlistId,
-            title: panel["title"] as? String ?? InnerTubeDecode.runsTextTolerant(panel["titleText"]) ?? "",
+            title: panel["title"]?.string ?? panel["titleText"]?.text ?? "",
             videos: videos,
-            currentIndex: min(max(panel["currentIndex"] as? Int ?? 0, 0), max(videos.count - 1, 0)),
-            isInfinite: panel["isInfinite"] as? Bool ?? false
+            currentIndex: min(max(panel["currentIndex"]?.int ?? 0, 0), max(videos.count - 1, 0)),
+            isInfinite: panel["isInfinite"]?.bool ?? false
         )
     }
 }

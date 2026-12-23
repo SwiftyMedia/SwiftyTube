@@ -10,25 +10,20 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 @Suite("Watch progress in feeds")
 struct WatchedPercentParserTests {
     @Test("Older rows give percentDurationWatched")
     func videoRenderer() {
-        let renderer = jsonObject(#"""
+        let renderer = jsonNode(#"""
         { "videoId": "v1", "title": { "simpleText": "A" },
           "thumbnailOverlays": [ { "thumbnailOverlayResumePlaybackRenderer": { "percentDurationWatched": 100 } } ] }
         """#)
-        #expect(YouTubeFeedParser.video(from: renderer, rendererKey: "videoRenderer")?.watchedPercent == 100)
+        #expect(YouTubeFeedParser.video(from: renderer)?.watchedPercent == 100)
     }
 
     @Test("Lockups give the progress bar's startPercent")
     func lockup() {
-        let lockup = jsonObject(#"""
+        let lockup = jsonNode(#"""
         { "contentId": "v2", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
           "contentImage": { "thumbnailViewModel": { "overlays": [
             { "thumbnailBottomOverlayViewModel": { "progressBar": {
@@ -41,7 +36,7 @@ struct WatchedPercentParserTests {
 
     @Test("Unstarted videos have none")
     func unstarted() {
-        let renderer = jsonObject(#"{ "videoId": "v3", "title": { "simpleText": "B" } }"#)
-        #expect(YouTubeFeedParser.video(from: renderer, rendererKey: "videoRenderer")?.watchedPercent == nil)
+        let renderer = jsonNode(#"{ "videoId": "v3", "title": { "simpleText": "B" } }"#)
+        #expect(YouTubeFeedParser.video(from: renderer)?.watchedPercent == nil)
     }
 }

@@ -19,7 +19,7 @@ import Foundation
 // `navigationEndpoint` per run instead.
 public extension YouTubeWatchParser {
     /// Watch-page details, or nil when the response has none of them.
-    static func details(in json: [String: Any]) -> YouTubeVideoDetails? {
+    static func details(in page: JSONNode) -> YouTubeVideoDetails? {
         var dateText: String?
         var relativeDateText: String?
         var hashtags: [String] = []
@@ -28,34 +28,27 @@ public extension YouTubeWatchParser {
         var panelDescription: (String, [YouTubeTextLink])?
         var panelPublishDate: String?
 
-        YouTubeFeedParser.walk(json) { renderer, key in
-            switch key {
-            case "videoPrimaryInfoRenderer":
-                dateText = dateText ?? InnerTubeDecode.runsTextTolerant(renderer["dateText"])
-                relativeDateText = relativeDateText
-                    ?? InnerTubeDecode.runsTextTolerant(renderer["relativeDateText"])
-                if hashtags.isEmpty {
-                    hashtags = Self.hashtags(inSuperTitle: renderer["superTitleLink"])
-                }
-            case "videoSecondaryInfoRenderer":
-                if subscriberCountText == nil {
-                    let owner = InnerTubeDecode.dict(at: ["owner", "videoOwnerRenderer"], in: renderer)
-                    subscriberCountText = InnerTubeDecode.runsTextTolerant(owner?["subscriberCountText"])
-                }
-                if secondaryDescription == nil {
-                    secondaryDescription = Self.attributedText(renderer["attributedDescription"])
-                        ?? Self.legacyRunsText(renderer["description"])
-                }
-            case "expandableVideoDescriptionBodyRenderer":
-                if panelDescription == nil {
-                    panelDescription = Self.attributedText(renderer["attributedDescriptionBodyText"])
-                        ?? Self.legacyRunsText(renderer["descriptionBodyText"])
-                }
-            case "videoDescriptionHeaderRenderer":
-                panelPublishDate = panelPublishDate ?? InnerTubeDecode.runsTextTolerant(renderer["publishDate"])
+        page.forEach([
+            "videoPrimaryInfoRenderer", "videoSecondaryInfoRenderer",
+            "expandableVideoDescriptionBodyRenderer", "videoDescriptionHeaderRenderer"
+        ]) { row, name in
+            switch name {
+            case 0:
+                dateText = dateText ?? row["dateText"]?.text
+                relativeDateText = relativeDateText ?? row["relativeDateText"]?.text
+                if hashtags.isEmpty { hashtags = Self.hashtags(inSuperTitle: row["superTitleLink"]) }
+            case 1:
+                subscriberCountText = subscriberCountText
+                    ?? row.at("owner", "videoOwnerRenderer", "subscriberCountText")?.text
+                secondaryDescription = secondaryDescription
+                    ?? attributedText(row["attributedDescription"]) ?? legacyRunsText(row["description"])
+            case 2:
+                panelDescription = panelDescription
+                    ?? attributedText(row["attributedDescriptionBodyText"]) ?? legacyRunsText(row["descriptionBodyText"])
             default:
-                break
+                panelPublishDate = panelPublishDate ?? row["publishDate"]?.text
             }
+            return true
         }
 
         let (description, links) = secondaryDescription ?? panelDescription ?? ("", [])
@@ -77,23 +70,17 @@ public extension YouTubeWatchParser {
 
     /// The tap target of a command or navigation endpoint, if it is one of
     /// the link kinds `YouTubeTextLink` models.
-    static func linkTarget(from command: [String: Any]) -> YouTubeTextLink.Target? {
-        if let watch = command["watchEndpoint"] as? [String: Any],
-           let videoId = watch["videoId"] as? String, !videoId.isEmpty {
-            return .video(
-                videoId: videoId,
-                startSeconds: InnerTubeDecode.intFromStringOrInt(watch["startTimeSeconds"])
-            )
+    static func linkTarget(from command: JSONNode) -> YouTubeTextLink.Target? {
+        if let watch = command["watchEndpoint"], let videoId = watch["videoId"]?.string, !videoId.isEmpty {
+            return .video(videoId: videoId, startSeconds: watch["startTimeSeconds"]?.intOrText)
         }
-        if let reel = command["reelWatchEndpoint"] as? [String: Any],
-           let videoId = reel["videoId"] as? String, !videoId.isEmpty {
+        if let videoId = command.at("reelWatchEndpoint", "videoId")?.string, !videoId.isEmpty {
             return .video(videoId: videoId, startSeconds: nil)
         }
-        if let browse = command["browseEndpoint"] as? [String: Any],
-           let browseId = browse["browseId"] as? String, !browseId.isEmpty {
-            return .browse(browseId: browseId, params: browse["params"] as? String)
+        if let browse = command["browseEndpoint"], let browseId = browse["browseId"]?.string, !browseId.isEmpty {
+            return .browse(browseId: browseId, params: browse["params"]?.string)
         }
-        if let url = InnerTubeDecode.string(at: ["urlEndpoint", "url"], in: command), !url.isEmpty {
+        if let url = command.at("urlEndpoint", "url")?.string, !url.isEmpty {
             return .url(unwrapRedirect(url))
         }
         return nil
@@ -117,16 +104,12 @@ public extension YouTubeWatchParser {
     // MARK: - Internals
 
     /// `{content, commandRuns}` → text plus links.
-    private static func attributedText(_ value: Any?) -> (String, [YouTubeTextLink])? {
-        guard let dict = value as? [String: Any],
-              let content = dict["content"] as? String,
-              !content.isEmpty else { return nil }
-        let runs = dict["commandRuns"] as? [[String: Any]] ?? []
-        let links: [YouTubeTextLink] = runs.compactMap { run in
-            guard let start = InnerTubeDecode.intFromStringOrInt(run["startIndex"]),
-                  let length = InnerTubeDecode.intFromStringOrInt(run["length"]),
-                  let command = InnerTubeDecode.dict(at: ["onTap", "innertubeCommand"], in: run),
-                  let target = linkTarget(from: command) else { return nil }
+    private static func attributedText(_ value: JSONNode?) -> (String, [YouTubeTextLink])? {
+        guard let content = value?["content"]?.string, !content.isEmpty else { return nil }
+        let links = (value?["commandRuns"]).elements.compactMap { run -> YouTubeTextLink? in
+            guard let start = run["startIndex"]?.intOrText,
+                  let length = run["length"]?.intOrText,
+                  let target = run.at("onTap", "innertubeCommand").flatMap(linkTarget(from:)) else { return nil }
             let link = YouTubeTextLink(startIndex: start, length: length, target: target)
             return link.range(in: content) == nil ? nil : link
         }
@@ -134,16 +117,14 @@ public extension YouTubeWatchParser {
     }
 
     /// Legacy `{runs: [{text, navigationEndpoint?}]}` → text plus links.
-    private static func legacyRunsText(_ value: Any?) -> (String, [YouTubeTextLink])? {
-        guard let runs = (value as? [String: Any])?["runs"] as? [[String: Any]] else { return nil }
+    private static func legacyRunsText(_ value: JSONNode?) -> (String, [YouTubeTextLink])? {
         var content = ""
         var links: [YouTubeTextLink] = []
-        for run in runs {
-            guard let text = run["text"] as? String else { continue }
+        for run in (value?["runs"]).elements {
+            guard let text = run["text"]?.string else { continue }
             let start = content.utf16.count
             content += text
-            if let endpoint = run["navigationEndpoint"] as? [String: Any],
-               let target = linkTarget(from: endpoint) {
+            if let target = run["navigationEndpoint"].flatMap(linkTarget(from:)) {
                 links.append(YouTubeTextLink(startIndex: start, length: text.utf16.count, target: target))
             }
         }
@@ -151,10 +132,9 @@ public extension YouTubeWatchParser {
     }
 
     /// Hashtags from the `superTitleLink` above the title ("#swift #ios").
-    private static func hashtags(inSuperTitle value: Any?) -> [String] {
-        guard let runs = (value as? [String: Any])?["runs"] as? [[String: Any]] else { return [] }
-        return runs
-            .compactMap { ($0["text"] as? String)?.trimmingCharacters(in: .whitespaces) }
+    private static func hashtags(inSuperTitle value: JSONNode?) -> [String] {
+        (value?["runs"]).elements
+            .compactMap { $0["text"]?.string?.trimmingCharacters(in: .whitespaces) }
             .filter { $0.hasPrefix("#") && $0.count > 1 }
     }
 }

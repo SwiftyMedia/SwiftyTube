@@ -10,11 +10,6 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 /// A related-video lockup whose ⋮ sheet lists `items`.
 private func lockup(_ videoId: String, menuItems items: String) -> String {
     #"""
@@ -83,7 +78,7 @@ private let notInterestedItems = #"""
 struct YouTubeRecommendationParserTests {
     @Test("A signed-in lockup's Not interested item gives its token and undo token")
     func lockupNotInterested() throws {
-        let json = jsonObject(#"{ "items": [\#(lockup("v1", menuItems: addToQueueItem + "," + notInterestedItems))] }"#)
+        let json = jsonNode(#"{ "items": [\#(lockup("v1", menuItems: addToQueueItem + "," + notInterestedItems))] }"#)
         let video = try #require(YouTubeFeedParser.videos(in: json).first)
         #expect(video.notInterested == YouTubeFeedback(token: "ni-token", undoToken: "ni-undo"))
         #expect(video.dontRecommendChannel == YouTubeFeedback(token: "channel-token"))
@@ -91,7 +86,7 @@ struct YouTubeRecommendationParserTests {
 
     @Test("A signed-out lockup has no Not interested")
     func signedOutLockup() throws {
-        let json = jsonObject(#"{ "items": [\#(lockup("v1", menuItems: addToQueueItem))] }"#)
+        let json = jsonNode(#"{ "items": [\#(lockup("v1", menuItems: addToQueueItem))] }"#)
         let video = try #require(YouTubeFeedParser.videos(in: json).first)
         #expect(video.notInterested == nil)
         #expect(video.dontRecommendChannel == nil)
@@ -99,7 +94,7 @@ struct YouTubeRecommendationParserTests {
 
     @Test("An older video renderer's menu item is found by its icon")
     func rendererNotInterested() throws {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "videoRenderer": {
             "videoId": "v2",
             "title": { "runs": [{ "text": "Old row" }] },
@@ -123,7 +118,7 @@ struct YouTubeRecommendationParserTests {
 
     @Test("The related continuation is the related list's, not the comments'")
     func relatedContinuation() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "contents": { "twoColumnWatchNextResults": {
             "results": { "results": { "contents": [
                 { "itemSectionRenderer": {
@@ -147,7 +142,7 @@ struct YouTubeRecommendationParserTests {
 
     @Test("A further related batch: its videos in order and the next token")
     func relatedPage() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "onResponseReceivedEndpoints": [
             { "appendContinuationItemsAction": {
                 "targetId": "watch-next-feed",
@@ -173,7 +168,7 @@ struct YouTubeRecommendationParserTests {
 
     @Test("The last related batch has no next token")
     func lastRelatedPage() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "onResponseReceivedEndpoints": [
             { "appendContinuationItemsAction": { "continuationItems": [
                 \#(lockup("r9", menuItems: addToQueueItem))
@@ -198,7 +193,7 @@ struct YouTubeRecommendationParserTests {
     func compactRelatedMetadata(_ row: CompactRow) throws {
         // Shaped like a guest watch-next lockup (Dec 2026): the channel has
         // no link, and count and date share the second row.
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "items": [{ "lockupViewModel": {
             "contentId": "r1",
             "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",

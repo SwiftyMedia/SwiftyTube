@@ -115,24 +115,69 @@ instead of rewriting.
 
 ## Transport
 
-Raw JSON in, your models out. All calls take optional `client:` / `locale:`
-overrides. Browse ids, search filters and parsers differ per surface; see
-[Music](Music.md) and [YouTube](YouTube.md).
+A page comes back as a `JSONNode`, which every parser takes. All calls take
+optional `client:` / `locale:` overrides. Browse ids, search filters and
+parsers differ per surface; see [Music](Music.md) and [YouTube](YouTube.md).
 
 ```swift
-let page = try await tube.browse(browseId: browseId)
-let page2 = try await tube.browse(continuation: token)
-let results = try await tube.search(query: "lofi")
-let upNext = try await tube.next(videoId: id, playlistId: playlist) // or next(continuation:)
+let page = try await tube.browseNode(browseId: browseId)
+let page2 = try await tube.browseNode(continuation: token)
+let results = try await tube.searchNode(query: "lofi")
+let upNext = try await tube.nextNode(videoId: id, playlistId: playlist) // or nextNode(continuation:)
 let typed: PlayerResponse = try await tube.playerResponse(videoId: id)
 
 // Collect all pages instead of handling continuations by hand:
-let items = try await tube.paginate(
+let items = try await tube.paginateNode(
     browseId: browseId,
     parse: { MyParser.items(from: $0) },
     continuation: { MyParser.token(from: $0) }
 )
 ```
+
+If two callers ask the same client for the same page at the same time,
+`browseNode`, `searchNode` and `nextNode` download it once and give both the
+answer. Nothing is kept afterwards, so asking again always asks YouTube.
+Cancelling one caller doesn't affect the others.
+
+### Reading a page yourself
+
+`JSONNode` reads the response once and only looks up what you ask for, so it's
+much faster than `[String: Any]` on YouTube's big pages. Anything missing is
+nil or empty:
+
+```swift
+let page = try await tube.browseNode(browseId: browseId)
+page.at("header", "pageHeaderRenderer", "pageTitle")?.string
+for tab in page.at("contents", "twoColumnBrowseResultsRenderer", "tabs").elements { … }
+
+page.first("videoOwnerRenderer")          // the first one, however deep
+page.forEach(["lockupViewModel", "videoRenderer"]) { row, _ in
+    row["title"]?.text                    // joined `runs`, else `simpleText` or `text`
+    row.thumbnailURL                      // the largest
+    return true                           // false stops
+}
+let node = try JSONNode(data)             // from bytes of your own
+```
+
+### Moving from `[String: Any]`
+
+The calls and parsers that take or return a dictionary still work, but are
+marked deprecated and will go in a later version. Each one reads the page
+twice. To move:
+
+| Before | Now |
+| --- | --- |
+| `browse`, `search`, `next`, `resolveURL`, `paginate` | the same name + `Node` |
+| `musicQueue`, `musicSearch`, `musicSearchSuggestions` | the same name + `Node` |
+| `notificationMenu`, `unseenNotificationCount`, `accountsList`, `accountMenu`, `transcript` | the same name + `Node` |
+| `fetchPlaylistRows` + `YouTubeMusicPlaylistParser.page(firstPage:rows:)` | `playlistPage(playlistId:)` |
+| `json["a"] as? [String: Any]` | `page["a"]` |
+| `InnerTubeJSON.runsText(dict)` | `node.text` |
+| `InnerTubeJSON.musicThumbnailURL(dict)` | `node.thumbnailURL` |
+
+`player` and the calls that change something (likes, comments, playlist edits,
+reports) still answer with a dictionary, and the parsers for those answers
+aren't deprecated.
 
 ## Comments
 
@@ -144,16 +189,16 @@ not return the comments section; you can also force `client: .web` on any call.
 
 ```swift
 // Seed token from the watch page's next response:
-let watch = try await tube.next(videoId: id)
+let watch = try await tube.nextNode(videoId: id)
 let token = CommentsParser.findInitialCommentsToken(in: watch)
 // …or YouTubeWatchParser.watch(in: watch, videoId: id).commentsContinuation
 
 let page: CommentsPage = CommentsParser.parseCommentsPage(
-    try await tube.next(continuation: token)
+    try await tube.nextNode(continuation: token)
 )
 page.items           // [CommentItem]
 page.totalCountText  // "1,234 Comments" (display only)
-page.nextPageToken   // feed into tube.next(continuation:) for more
+page.nextPageToken   // feed into tube.nextNode(continuation:) for more
 page.sortTokens      // [CommentSort: String] — see Sorting below
 page.createCommentParams  // needed to post, nil when signed out
 ```
@@ -192,14 +237,14 @@ over height when both are known. `isAnimated` comes from the image's
 ### Sorting
 
 The header hands back one continuation token per sort order; switching sorts
-is just another `next(continuation:)`:
+is just another `nextNode(continuation:)`:
 
 ```swift
 let top = page.sortTokens[.top]        // "Top comments"
 let newest = page.sortTokens[.newest]  // "Newest first"
 
 let sorted = CommentsParser.parseCommentsPage(
-    try await tube.next(continuation: newest!)
+    try await tube.nextNode(continuation: newest!)
 )
 ```
 
@@ -210,7 +255,7 @@ A comment's `replyContinuation` opens its thread:
 ```swift
 if let replyToken = comment.replyContinuation {
     let replies: CommentRepliesPage = CommentsParser.parseRepliesPage(
-        try await tube.next(continuation: replyToken)
+        try await tube.nextNode(continuation: replyToken)
     )
     replies.items        // [CommentItem], flattened
     replies.nextPageToken  // more replies, same loop
@@ -220,13 +265,13 @@ if let replyToken = comment.replyContinuation {
 ### Replying
 
 Each comment's reply button carries its server-issued `createReplyParams`.
-They aren't on `CommentItem`, so read them from the same page JSON, keyed by
+They aren't on `CommentItem`, so read them from the same page, keyed by
 comment id:
 
 ```swift
-let json = try await tube.next(continuation: token)
-let page = CommentsParser.parseCommentsPage(json)
-let replyParams = CommentsParser.replyParams(in: json) // [commentId: createReplyParams]
+let node = try await tube.nextNode(continuation: token)
+let page = CommentsParser.parseCommentsPage(node)
+let replyParams = CommentsParser.replyParams(in: node) // [commentId: createReplyParams]
 
 if let params = replyParams[comment.id] {
     let json = try await tube.createCommentReply(params: params, text: "Thanks!")
@@ -690,12 +735,9 @@ case nil: ...                      // not a YouTube link: search for it
 }
 ```
 
-Nil instead of crashes:
+For the answers that are still dictionaries, nil instead of crashes:
 
 ```swift
-InnerTubeJSON.runsText(dict)              // joined runs, falls back to simpleText
-InnerTubeJSON.runsTexts(dict)             // all run texts minus separators
-InnerTubeJSON.lastThumbnailURL(list)      // largest thumbnail
 InnerTubeDecode.dict(at: ["contents", "x"], in: json)
 InnerTubeDecode.string(at: [...], in: json)
 InnerTubeDecode.intFromStringOrInt(value) // String-or-Int fields

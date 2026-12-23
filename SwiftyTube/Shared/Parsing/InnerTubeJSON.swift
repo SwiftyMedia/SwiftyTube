@@ -8,6 +8,7 @@
 import Foundation
 
 /// Tolerant readers for browse JSON (runs text, thumbnails).
+@available(*, deprecated, message: "Read the page as a JSONNode, which has `text` and `thumbnailURL`")
 public enum InnerTubeJSON: Sendable {
     /// Joined run texts, else simpleText/text.
     public static func runsText(_ dict: [String: Any]?) -> String? {

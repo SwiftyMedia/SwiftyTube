@@ -7,36 +7,17 @@
 
 extension CommentsParser {
 
-    static func reportParams(in surface: [String: Any]?, entity: [String: Any]) -> String? {
-        if let surface,
-           let items = dictionary(surface, "menuCommand", "innertubeCommand", "menuEndpoint", "menu", "menuRenderer")?["items"]
-            as? [[String: Any]],
-           let params = reportToken(in: items) {
-            return params
-        }
-        for key in ["actionMenu", "menu"] {
-            guard let items = dictionary(entity, key, "menuRenderer")?["items"] as? [[String: Any]] else { continue }
-            if let params = reportToken(in: items) { return params }
-        }
-        return nil
-    }
-
     /// The Report menu item is a `showEngagementPanelEndpoint` for the
     /// abuse-report panel (`PAabuse_report`, FLAG icon) whose
     /// `globalConfiguration.params` seeds `get_panel`.
-    static func reportToken(in items: [[String: Any]]) -> String? {
-        for item in items {
-            guard let renderer = item["menuServiceItemRenderer"] as? [String: Any]
-                    ?? item["menuNavigationItemRenderer"] as? [String: Any],
-                  let endpoint = renderer["serviceEndpoint"] as? [String: Any]
-                    ?? renderer["navigationEndpoint"] as? [String: Any],
-                  let panel = endpoint["showEngagementPanelEndpoint"] as? [String: Any],
-                  let config = panel["globalConfiguration"] as? [String: Any],
-                  let params = config["params"] as? String
-            else { continue }
-            let tag = dictionary(panel, "identifier")?["tag"] as? String
-            let icon = dictionary(renderer, "icon")?["iconType"] as? String
-            if tag == "PAabuse_report" || icon == "FLAG" { return params }
+    static func reportToken(in items: JSONNode?) -> String? {
+        for item in items.elements {
+            guard let row = item["menuServiceItemRenderer"] ?? item["menuNavigationItemRenderer"],
+                  let panel = (row["serviceEndpoint"] ?? row["navigationEndpoint"])?["showEngagementPanelEndpoint"],
+                  let params = panel.at("globalConfiguration", "params")?.string else { continue }
+            if panel.at("identifier", "tag")?.string == "PAabuse_report" || row.at("icon", "iconType")?.string == "FLAG" {
+                return params
+            }
         }
         return nil
     }
@@ -376,6 +357,10 @@ extension CommentsParser {
             return joined.isEmpty ? nil : joined
         }
         return nil
+    }
+
+    private static func dictionary(_ root: [String: Any], _ path: String...) -> [String: Any]? {
+        InnerTubeDecode.dict(at: path, in: root)
     }
 
     private static func firstFlowStep(in json: [String: Any]) -> [String: Any]? {

@@ -14,8 +14,7 @@ public extension InnerTubeClient {
         continuation: String,
         client: YouTubeClient? = nil
     ) async throws -> YouTubeRelatedPage {
-        let json = try await next(continuation: continuation, client: client)
-        return YouTubeWatchParser.relatedPage(in: json)
+        YouTubeWatchParser.relatedPage(in: try await nextNode(continuation: continuation, client: client))
     }
 
     /// Sends a row's feedback, such as "Not interested", or takes it back

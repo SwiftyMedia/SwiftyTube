@@ -60,7 +60,7 @@ struct YouTubeMusicHistoryParserTests {
                 Self.item(videoId: "v3", title: "Old Song", artist: "Artist C", removeToken: "TOK_3")
             ])
         ])
-        let result = YouTubeMusicHistoryParser.page(in: json)
+        let result = YouTubeMusicHistoryParser.page(in: .converted(json))
         #expect(result.sections.count == 2)
         #expect(result.sections[0].title == "Today")
         #expect(result.sections[0].items.count == 2)
@@ -76,6 +76,6 @@ struct YouTubeMusicHistoryParserTests {
     @Test("empty shelves are dropped")
     func emptyShelves() {
         let json = Self.page([Self.shelf(title: "Empty", items: [])])
-        #expect(YouTubeMusicHistoryParser.page(in: json).sections.isEmpty)
+        #expect(YouTubeMusicHistoryParser.page(in: .converted(json)).sections.isEmpty)
     }
 }

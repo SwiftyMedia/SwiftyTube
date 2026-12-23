@@ -10,93 +10,74 @@ import Foundation
 /// The inbox (`FEnotifications_inbox` browse page) and bell count (`notification/get_unseen_count`)
 public enum YouTubeNotificationsParser: Sendable {
     /// Every notification in the response, in order, and the token for older ones
-    public static func page(in json: [String: Any]) -> YouTubeNotificationsPage {
+    public static func page(in page: JSONNode) -> YouTubeNotificationsPage {
         var items: [YouTubeNotification] = []
         var seen = Set<String>()
         var continuation: String?
-        YouTubeFeedParser.walk(json) { renderer, key in
-            switch key {
-            case "multiPageMenuNotificationSectionRenderer":
+        func add(_ row: JSONNode?, section: String?) {
+            guard var item = row.flatMap(notification(from:)), seen.insert(item.id).inserted else { return }
+            item.section = section
+            items.append(item)
+        }
+        page.forEach([
+            "multiPageMenuNotificationSectionRenderer", "notificationRenderer", "continuationItemRenderer"
+        ]) { row, name in
+            switch name {
+            case 0:
                 // Visited before its items, so each keeps the heading it's under
-                let title = InnerTubeDecode.runsTextTolerant(renderer["notificationSectionTitle"])
-                for entry in renderer["items"] as? [[String: Any]] ?? [] {
-                    guard let child = entry["notificationRenderer"] as? [String: Any],
-                          var item = notification(from: child), seen.insert(item.id).inserted else { continue }
-                    item.section = title
-                    items.append(item)
-                }
-            case "notificationRenderer":
-                guard let item = notification(from: renderer), seen.insert(item.id).inserted else { return }
-                items.append(item)
-            case "continuationItemRenderer":
-                continuation = InnerTubeDecode.string(
-                    at: ["continuationEndpoint", "continuationCommand", "token"], in: renderer
-                ) ?? continuation
-            default:
-                break
+                let title = row["notificationSectionTitle"]?.text
+                for entry in row["items"].elements { add(entry["notificationRenderer"], section: title) }
+            case 1: add(row, section: nil)
+            default: continuation = row.at("continuationEndpoint", "continuationCommand", "token")?.string ?? continuation
             }
+            return true
         }
         return YouTubeNotificationsPage(items: items, continuation: continuation)
     }
 
     /// How many notifications you haven't seen; nil when the response has no count
-    public static func unseenCount(in json: [String: Any]) -> Int? {
-        if let count = InnerTubeDecode.intFromStringOrInt(json["unseenCount"]) {
-            return count
-        }
-        for action in json["actions"] as? [[String: Any]] ?? [] {
-            if let count = InnerTubeDecode.intFromStringOrInt(
-                InnerTubeDecode.value(at: ["updateNotificationsUnseenCountAction", "unseenCount"], in: action)
-            ) {
-                return count
-            }
-        }
-        return nil
+    public static func unseenCount(in page: JSONNode) -> Int? {
+        page["unseenCount"]?.intOrText ?? page["actions"].elements
+            .compactMap { $0.at("updateNotificationsUnseenCountAction", "unseenCount")?.intOrText }.first
     }
 
-    static func notification(from renderer: [String: Any]) -> YouTubeNotification? {
-        guard let message = InnerTubeDecode.runsTextTolerant(renderer["shortMessage"]), !message.isEmpty else { return nil }
-        let endpoint = renderer["navigationEndpoint"] as? [String: Any]
-        let sentTimeText = InnerTubeDecode.runsTextTolerant(renderer["sentTimeText"])
-        let click = (renderer["recordClickEndpoint"] as? [String: Any]).flatMap { clickRequest(in: $0) }
-        // No relative time in the fallback: "2 hours ago" ages, and a changed id alerts again
-        let id = (renderer["notificationId"] as? String)
-            ?? InnerTubeDecode.intFromStringOrInt(renderer["notificationId"]).map(String.init)
-            ?? [message, click].compactMap { $0 }.joined(separator: "|")
-        let menu = menuActions(in: renderer["contextualMenu"] as? [String: Any] ?? [:])
+    static func notification(from row: JSONNode) -> YouTubeNotification? {
+        guard let message = row["shortMessage"]?.text, !message.isEmpty else { return nil }
+        let endpoint = row["navigationEndpoint"]
+        let click = row["recordClickEndpoint"].flatMap(clickRequest(in:))
+        let menu = row["contextualMenu"].map(menuActions(in:))
         return YouTubeNotification(
-            id: id,
+            // No relative time in the fallback: "2 hours ago" ages, and a changed id alerts again
+            id: row["notificationId"]?.string ?? row["notificationId"]?.int.map(String.init)
+                ?? [message, click].compactMap { $0 }.joined(separator: "|"),
             message: message,
-            sentTimeText: sentTimeText,
-            avatarURL: InnerTubeDecode.thumbnailURLWithScheme(renderer["thumbnail"]),
-            thumbnailURL: InnerTubeDecode.thumbnailURLWithScheme(renderer["videoThumbnail"]),
-            isRead: renderer["read"] as? Bool ?? false,
+            sentTimeText: row["sentTimeText"]?.text,
+            avatarURL: row["thumbnail"]?.thumbnailURLWithScheme,
+            thumbnailURL: row["videoThumbnail"]?.thumbnailURLWithScheme,
+            isRead: row["read"]?.bool ?? false,
             target: endpoint.flatMap { target(in: $0) },
-            webURL: endpoint.flatMap { webURL(in: $0) },
+            webURL: endpoint.flatMap(webURL(in:)),
             clickRequest: click,
-            hideRequest: menu.hide,
-            optOuts: menu.optOuts.isEmpty ? nil : menu.optOuts
+            hideRequest: menu?.hide,
+            optOuts: menu?.optOuts.isEmpty == false ? menu?.optOuts : nil
         )
     }
 
     /// The row's ⋮ menu: the request that hides it, and each "Turn off all from …"
-    static func menuActions(in menu: [String: Any]) -> (hide: String?, optOuts: [YouTubeNotification.OptOut]) {
+    static func menuActions(in menu: JSONNode) -> (hide: String?, optOuts: [YouTubeNotification.OptOut]) {
         var hide: String?
         var optOuts: [YouTubeNotification.OptOut] = []
-        for item in InnerTubeDecode.array(at: ["menuRenderer", "items"], in: menu) ?? [] {
-            guard let service = item["menuServiceItemRenderer"] as? [String: Any],
-                  let endpoint = service["serviceEndpoint"] as? [String: Any] else { continue }
-            if let optOut = endpoint["notificationOptOutEndpoint"] as? [String: Any],
-               let serialized = optOut["serializedOptOut"] as? String, !serialized.isEmpty {
-                let title = InnerTubeDecode.runsTextTolerant(optOut["optOutText"])
-                    ?? InnerTubeDecode.runsTextTolerant(service["text"]) ?? "Turn off notifications"
+        for item in menu.at("menuRenderer", "items").elements {
+            guard let service = item["menuServiceItemRenderer"], let endpoint = service["serviceEndpoint"] else { continue }
+            if let optOut = endpoint["notificationOptOutEndpoint"],
+               let serialized = optOut["serializedOptOut"]?.string, !serialized.isEmpty {
                 optOuts.append(.init(
-                    title: title,
+                    title: optOut["optOutText"]?.text ?? service["text"]?.text ?? "Turn off notifications",
                     serializedOptOut: serialized,
-                    recordRequest: optOut["serializedRecordInteractionsRequest"] as? String
+                    recordRequest: optOut["serializedRecordInteractionsRequest"]?.string
                 ))
-            } else if let record = endpoint["recordNotificationInteractionsEndpoint"] as? [String: Any],
-                      (record["actions"] as? [[String: Any]])?.contains(where: { $0["hideEnclosingAction"] != nil }) == true {
+            } else if let record = endpoint["recordNotificationInteractionsEndpoint"],
+                      record["actions"].elements.contains(where: { $0["hideEnclosingAction"] != nil }) {
                 hide = clickRequest(in: endpoint)
             }
         }
@@ -104,34 +85,29 @@ public enum YouTubeNotificationsParser: Sendable {
     }
 
     /// The `serializedInteractionsRequest` of a `recordClickEndpoint`'s `recordNotificationInteractionsEndpoint`
-    static func clickRequest(in endpoint: [String: Any]) -> String? {
-        var found: String?
-        YouTubeFeedParser.walk(endpoint) { node, _ in
-            guard found == nil else { return }
-            found = node["serializedInteractionsRequest"] as? String
-                ?? node["serializedRecordNotificationInteractionsRequest"] as? String
-        }
-        return found.flatMap { $0.isEmpty ? nil : $0 }
+    static func clickRequest(in endpoint: JSONNode) -> String? {
+        let request = endpoint.firstString("serializedInteractionsRequest")
+            ?? endpoint.firstString("serializedRecordNotificationInteractionsRequest")
+        return request?.isEmpty == false ? request : nil
     }
 
     /// Where a `navigationEndpoint` goes; commands wrapped in others (`commandExecutorCommand`) are searched too
-    public static func target(in endpoint: [String: Any], depth: Int = 0) -> YouTubeNotification.Target? {
-        if let watch = endpoint["watchEndpoint"] as? [String: Any], let videoId = watch["videoId"] as? String {
-            return .video(videoId: videoId, startSeconds: InnerTubeDecode.intFromStringOrInt(watch["startTimeSeconds"]))
+    public static func target(in endpoint: JSONNode, depth: Int = 0) -> YouTubeNotification.Target? {
+        if let watch = endpoint["watchEndpoint"], let videoId = watch["videoId"]?.string {
+            return .video(videoId: videoId, startSeconds: watch["startTimeSeconds"]?.intOrText)
         }
-        if let videoId = InnerTubeDecode.string(at: ["reelWatchEndpoint", "videoId"], in: endpoint) {
+        if let videoId = endpoint.at("reelWatchEndpoint", "videoId")?.string {
             return .short(videoId: videoId)
         }
-        if let browse = endpoint["browseEndpoint"] as? [String: Any], let browseId = browse["browseId"] as? String {
-            return .browse(browseId: browseId, params: browse["params"] as? String)
+        if let browse = endpoint["browseEndpoint"], let browseId = browse["browseId"]?.string {
+            return .browse(browseId: browseId, params: browse["params"]?.string)
         }
-        if let url = InnerTubeDecode.string(at: ["urlEndpoint", "url"], in: endpoint) {
+        if let url = endpoint.at("urlEndpoint", "url")?.string {
             return .url(url)
         }
         guard depth < 6 else { return nil }
-        for (key, value) in endpoint where key != "commandMetadata" {
-            let nested = (value as? [String: Any]).map { [$0] } ?? (value as? [[String: Any]]) ?? []
-            for child in nested {
+        for (key, value) in endpoint.members where key != "commandMetadata" {
+            for child in value.isObject ? [value] : Array(value.elements) {
                 if let found = target(in: child, depth: depth + 1) { return found }
             }
         }
@@ -172,20 +148,15 @@ public enum YouTubeNotificationsParser: Sendable {
     }
 
     /// Where a resolved youtube.com link (`navigation/resolve_url`) goes
-    public static func target(inResolved json: [String: Any]) -> YouTubeNotification.Target? {
-        (json["endpoint"] as? [String: Any]).flatMap { target(in: $0) }
+    public static func target(inResolved json: JSONNode) -> YouTubeNotification.Target? {
+        json["endpoint"].flatMap { target(in: $0) }
     }
 
     /// The endpoint's own `webCommandMetadata.url`; a nested command's only when it has none
-    static func webURL(in endpoint: [String: Any]) -> String? {
-        var found = InnerTubeDecode.string(at: ["commandMetadata", "webCommandMetadata", "url"], in: endpoint)
-            .flatMap { $0.isEmpty ? nil : $0 }
-        if found == nil {
-            YouTubeFeedParser.walk(endpoint) { node, key in
-                guard found == nil, key == "webCommandMetadata", let path = node["url"] as? String, !path.isEmpty else { return }
-                found = path
-            }
-        }
-        return found.map { $0.hasPrefix("http") ? $0 : "https://www.youtube.com" + ($0.hasPrefix("/") ? "" : "/") + $0 }
+    static func webURL(in endpoint: JSONNode) -> String? {
+        let own = endpoint.at("commandMetadata", "webCommandMetadata", "url")?.string
+        let path = own?.isEmpty == false ? own : endpoint
+            .first("webCommandMetadata") { $0["url"]?.string?.isEmpty == false }?["url"]?.string
+        return path.map { $0.hasPrefix("http") ? $0 : "https://www.youtube.com" + ($0.hasPrefix("/") ? "" : "/") + $0 }
     }
 }

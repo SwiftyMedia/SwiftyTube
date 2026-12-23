@@ -10,7 +10,7 @@ import Testing
 
 @testable import SwiftyTube
 
-/// Answers each browse from a per-browse-id queue and records the browse ids asked for
+/// Answers each browse from a queue per browse id or page token, and counts the requests for each
 private final class ScriptedBrowse: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var queues: [String: [[String: Any]]] = [:]
@@ -34,7 +34,7 @@ private final class ScriptedBrowse: URLProtocol, @unchecked Sendable {
         guard let url = request.url, let client else { return }
         let body = (try? JSONSerialization.jsonObject(with: Self.bodyData(of: request))) as? [String: Any]
         let page: [String: Any] = Self.lock.withLock {
-            guard let browseId = body?["browseId"] as? String else { return [:] }
+            guard let browseId = (body?["browseId"] ?? body?["continuation"]) as? String else { return [:] }
             Self.asked[browseId, default: 0] += 1
             guard var queue = Self.queues[browseId], !queue.isEmpty else { return [:] }
             let next = queue.count > 1 ? queue.removeFirst() : queue[0]
@@ -152,8 +152,7 @@ struct RecapPlaylistTests {
         let playlistId = "LRYRrecapParses"
         ScriptedBrowse.script("VL\(playlistId)", [recapPage(playlistId: playlistId, rows: rows(playlistId))])
 
-        let (firstPage, rows) = try await service().fetchPlaylistRows(playlistId: "VL\(playlistId)")
-        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: rows)
+        let page = try await service().playlistPage(playlistId: "VL\(playlistId)")
 
         #expect(ScriptedBrowse.requests(for: "VL\(playlistId)") == 1)
         #expect(ScriptedBrowse.requests(for: "VLVL\(playlistId)") == 0)
@@ -166,14 +165,34 @@ struct RecapPlaylistTests {
         #expect(page.songs.map(\.duration) == [220, 262])
     }
 
+    @Test("playlistPage reads every page's songs, each page as it arrives")
+    func playlistPageReadsEveryPage() async throws {
+        let playlistId = "LRYRpaged"
+        let marker = #"{"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "\#(playlistId)-2"}}}}"#
+        ScriptedBrowse.script("VL\(playlistId)", [recapPage(playlistId: playlistId, rows: rows(playlistId) + [marker])])
+        let more = recapRow("recapSong3", playlistId: playlistId, title: "Third", artist: "Artist One", length: "1:00")
+        ScriptedBrowse.script("\(playlistId)-2", [
+            json(#"{"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [\#(more)]}}]}"#)
+        ])
+
+        var arrivals: [[String]] = []
+        let page = try await service().playlistPage(playlistId: playlistId) { arrivals.append($0.map(\.videoId)) }
+
+        #expect(arrivals == [["recapSong1", "recapSong2"], ["recapSong3"]])
+        #expect(page.songs.map(\.videoId) == ["recapSong1", "recapSong2", "recapSong3"])
+        #expect(page.songs.map(\.setVideoId) == ["SETrecapSong1", "SETrecapSong2", "SETrecapSong3"])
+        #expect(page.title == "2026 Recap")
+        #expect(page.songCount == 100)
+    }
+
     @Test("A bare Recap id is browsed with a single VL prefix")
     func bareIdGetsOnePrefix() async throws {
         let playlistId = "LRYRbareId"
         ScriptedBrowse.script("VL\(playlistId)", [recapPage(playlistId: playlistId, rows: rows(playlistId))])
 
-        let (_, rows) = try await service().fetchPlaylistRows(playlistId: playlistId)
+        let songs = try await service().playlistPage(playlistId: playlistId).songs
 
-        #expect(rows.count == 2)
+        #expect(songs.count == 2)
         #expect(ScriptedBrowse.requests(for: "VL\(playlistId)") == 1)
     }
 
@@ -185,9 +204,9 @@ struct RecapPlaylistTests {
             recapPage(playlistId: playlistId, rows: rows(playlistId))
         ])
 
-        let (_, rows) = try await service().fetchPlaylistRows(playlistId: playlistId)
+        let songs = try await service().playlistPage(playlistId: playlistId).songs
 
-        #expect(rows.count == 2)
+        #expect(songs.count == 2)
         #expect(ScriptedBrowse.requests(for: "VL\(playlistId)") == 2)
     }
 
@@ -197,7 +216,7 @@ struct RecapPlaylistTests {
         ScriptedBrowse.script("VL\(playlistId)", [recapPage(playlistId: playlistId, rows: [])])
 
         await #expect(throws: InnerTubeError.self) {
-            _ = try await service().fetchPlaylistRows(playlistId: playlistId)
+            _ = try await service().playlistPage(playlistId: playlistId)
         }
         #expect(ScriptedBrowse.requests(for: "VL\(playlistId)") == 2)
     }
@@ -209,7 +228,7 @@ struct RecapPlaylistTests {
         ScriptedBrowse.script("VL\(playlistId)", [recapPage(playlistId: playlistId, rows: [idless])])
 
         await #expect(throws: InnerTubeError.self) {
-            _ = try await service().fetchPlaylistRows(playlistId: playlistId)
+            _ = try await service().playlistPage(playlistId: playlistId)
         }
         #expect(ScriptedBrowse.requests(for: "VL\(playlistId)") == 2)
     }
@@ -219,9 +238,9 @@ struct RecapPlaylistTests {
         let playlistId = "PLtrulyEmpty"
         ScriptedBrowse.script("VL\(playlistId)", [recapPage(playlistId: playlistId, listed: nil, rows: [])])
 
-        let (_, rows) = try await service().fetchPlaylistRows(playlistId: playlistId)
+        let songs = try await service().playlistPage(playlistId: playlistId).songs
 
-        #expect(rows.isEmpty)
+        #expect(songs.isEmpty)
         #expect(ScriptedBrowse.requests(for: "VL\(playlistId)") == 1)
     }
 
@@ -229,8 +248,8 @@ struct RecapPlaylistTests {
     func headerSongCount() {
         let listed = recapPage(playlistId: "LRYRcount", rows: [])
         let unlisted = recapPage(playlistId: "LRYRcount", listed: nil, rows: [])
-        #expect(YouTubeMusicPlaylistParser.headerSongCount(in: listed) == 100)
-        #expect(YouTubeMusicPlaylistParser.headerSongCount(in: unlisted) == nil)
-        #expect(YouTubeMusicPlaylistParser.headerSongCount(in: [:]) == nil)
+        #expect(YouTubeMusicPlaylistParser.headerSongCount(in: .converted(listed)) == 100)
+        #expect(YouTubeMusicPlaylistParser.headerSongCount(in: .converted(unlisted)) == nil)
+        #expect(YouTubeMusicPlaylistParser.headerSongCount(in: .empty) == nil)
     }
 }

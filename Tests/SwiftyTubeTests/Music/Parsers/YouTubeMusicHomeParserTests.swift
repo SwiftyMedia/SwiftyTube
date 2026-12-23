@@ -51,7 +51,7 @@ struct YouTubeMusicHomeParserTests {
           "continuations": [{ "nextContinuationData": { "continuation": "next-token" } }]
         } } } }] } } }
         """#)
-        let page = try #require(YouTubeMusicHomeParser.page(in: json))
+        let page = try #require(YouTubeMusicHomeParser.page(in: .converted(json)))
         #expect(page.chips == [
             YouTubeMusicChip(title: "Relax", params: "relax-params"),
             YouTubeMusicChip(title: "Podcasts", params: nil)
@@ -68,7 +68,7 @@ struct YouTubeMusicHomeParserTests {
           "contents": [\#(songCarousel)]
         } } }
         """#)
-        let page = try #require(YouTubeMusicHomeParser.continuation(in: json))
+        let page = try #require(YouTubeMusicHomeParser.continuation(in: .converted(json)))
         #expect(page.chips.isEmpty)
         #expect(page.sections.map(\.title) == ["Quick picks"])
         #expect(page.continuation == nil)
@@ -76,7 +76,7 @@ struct YouTubeMusicHomeParserTests {
 
     @Test("Responses without a section list yield nil")
     func missingSectionList() {
-        #expect(YouTubeMusicHomeParser.page(in: ["contents": [String: Any]()]) == nil)
-        #expect(YouTubeMusicHomeParser.continuation(in: ["contents": [String: Any]()]) == nil)
+        #expect(YouTubeMusicHomeParser.page(in: .converted(["contents": [String: Any]()])) == nil)
+        #expect(YouTubeMusicHomeParser.continuation(in: .converted(["contents": [String: Any]()])) == nil)
     }
 }

@@ -76,54 +76,40 @@ public enum YouTubeFeeds: Sendable {
 
     /// Parse the tab chips off a channel browse response. Reusing these
     /// `params` is safer than hardcoding tab protobufs that YouTube rotates.
-    public static func channelTabs(in json: [String: Any]) -> [YouTubeChannelTab] {
-        tabRenderers(in: json).compactMap { tab in
-            guard let title = tabTitle(tab) else { return nil }
-            let endpoint = tab["endpoint"] as? [String: Any]
-            let browse = endpoint?["browseEndpoint"] as? [String: Any]
-            return YouTubeChannelTab(
-                title: title,
-                params: browse?["params"] as? String,
-                browseId: browse?["browseId"] as? String,
-                selected: tab["selected"] as? Bool ?? false,
-                url: InnerTubeDecode.string(at: ["commandMetadata", "webCommandMetadata", "url"], in: endpoint ?? [:])
-            )
-        }
-    }
-
-    /// The `params` of a channel's Search tab for `browse(browseId:params:query:)`; nil if it has none
-    public static func channelSearchParams(in json: [String: Any]) -> String? {
-        for tabs in tabLists(in: json) {
-            for tab in tabs {
-                if let search = tab["expandableTabRenderer"] as? [String: Any],
-                   let params = InnerTubeDecode.string(at: ["endpoint", "browseEndpoint", "params"], in: search) {
-                    return params
-                }
-            }
-        }
-        return nil
-    }
-
-    static func tabRenderers(in json: [String: Any]) -> [[String: Any]] {
-        for tabs in tabLists(in: json) {
-            let renderers = tabs.compactMap { $0["tabRenderer"] as? [String: Any] }
-            if !renderers.isEmpty { return renderers }
+    public static func channelTabs(in page: JSONNode) -> [YouTubeChannelTab] {
+        for tabs in tabLists(in: page) {
+            let rows = tabs.elements.compactMap { $0["tabRenderer"] }
+            if !rows.isEmpty { return rows.compactMap(channelTab) }
         }
         return []
     }
 
-    /// A channel page's `tabs` arrays: the two-column (web) layout's, then the single-column one's
-    private static func tabLists(in json: [String: Any]) -> [[[String: Any]]] {
-        guard let contents = json["contents"] as? [String: Any] else { return [] }
-        return [
-            (contents["twoColumnBrowseResultsRenderer"] as? [String: Any])?["tabs"],
-            (contents["singleColumnBrowseResultsRenderer"] as? [String: Any])?["tabs"]
-        ].compactMap { $0 as? [[String: Any]] }
+    private static func channelTab(_ tab: JSONNode) -> YouTubeChannelTab? {
+        guard let title = tab["title"]?.text, !title.isEmpty else { return nil }
+        let endpoint = tab["endpoint"], browse = endpoint?["browseEndpoint"]
+        return YouTubeChannelTab(
+            title: title,
+            params: browse?["params"]?.string,
+            browseId: browse?["browseId"]?.string,
+            selected: tab["selected"]?.bool ?? false,
+            url: endpoint?.at("commandMetadata", "webCommandMetadata", "url")?.string
+        )
     }
 
-    static func tabTitle(_ tab: [String: Any]) -> String? {
-        if let title = tab["title"] as? String, !title.isEmpty { return title }
-        return InnerTubeJSON.runsText(tab["title"] as? [String: Any])
+    /// The `params` of a channel's Search tab for `browse(browseId:params:query:)`; nil if it has none
+    public static func channelSearchParams(in page: JSONNode) -> String? {
+        for tab in tabLists(in: page).flatMap(\.elements) {
+            if let params = tab.at("expandableTabRenderer", "endpoint", "browseEndpoint", "params")?.string { return params }
+        }
+        return nil
+    }
+
+    /// A channel page's `tabs` arrays: the two-column (web) layout's, then the single-column one's
+    private static func tabLists(in page: JSONNode) -> [JSONNode] {
+        [
+            page.at("contents", "twoColumnBrowseResultsRenderer", "tabs"),
+            page.at("contents", "singleColumnBrowseResultsRenderer", "tabs")
+        ].compactMap { $0 }
     }
 }
 

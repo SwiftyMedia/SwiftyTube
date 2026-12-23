@@ -15,12 +15,9 @@ public extension InnerTubeClient {
         continuation: String? = nil,
         client: YouTubeClient? = nil
     ) async throws -> YouTubeMusicHistoryPage {
-        let json = try await browse(
-            browseId: YouTubeFeeds.musicHistory,
-            continuation: continuation,
-            client: client
-        )
-        return YouTubeMusicHistoryParser.page(in: json)
+        YouTubeMusicHistoryParser.page(in: try await browseNode(
+            browseId: YouTubeFeeds.musicHistory, continuation: continuation, client: client
+        ))
     }
 
     /// Removes one YouTube Music history row via its "Remove from history"

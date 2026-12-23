@@ -36,24 +36,15 @@ public struct YouTubeMusicWatchInfo: Sendable, Hashable {
 /// header, so `/player` is the reliable source.
 public enum YouTubeMusicWatchParser: Sendable {
     /// Song info from a player response, or nil when `videoDetails` is absent.
-    public static func watch(in json: [String: Any]) -> YouTubeMusicWatchInfo? {
-        guard let details = json["videoDetails"] as? [String: Any],
-              let title = details["title"] as? String, !title.isEmpty else {
-            return nil
-        }
-        let micro = InnerTubeDecode.dict(
-            at: ["microformat", "playerMicroformatRenderer"], in: json
-        )
-        let thumbnails = (details["thumbnail"] as? [String: Any])?["thumbnails"]
-            as? [[String: Any]]
-            ?? (micro?["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]
+    public static func watch(in player: JSONNode) -> YouTubeMusicWatchInfo? {
+        guard let details = player["videoDetails"], let title = details["title"]?.string, !title.isEmpty else { return nil }
+        let microformat = player.at("microformat", "playerMicroformatRenderer")
         return YouTubeMusicWatchInfo(
             title: title,
-            artistName: (details["author"] as? String)
-                ?? (micro?["ownerChannelName"] as? String),
-            artistBrowseId: details["channelId"] as? String,
-            thumbnailUrl: InnerTubeJSON.lastThumbnailURL(thumbnails),
-            durationSeconds: (details["lengthSeconds"] as? String).flatMap(Int.init) ?? 0
+            artistName: details["author"]?.string ?? microformat?["ownerChannelName"]?.string,
+            artistBrowseId: details["channelId"]?.string,
+            thumbnailUrl: details.thumbnailURL ?? microformat?.thumbnailURL,
+            durationSeconds: details["lengthSeconds"]?.intOrText ?? 0
         )
     }
 }

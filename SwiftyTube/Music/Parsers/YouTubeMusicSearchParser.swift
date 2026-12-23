@@ -30,23 +30,19 @@ public struct YouTubeMusicSearchSuggestion: Sendable, Hashable {
 /// Parses `music/get_search_suggestions` responses.
 public enum YouTubeMusicSearchParser: Sendable {
     /// Suggestion rows in response order.
-    public static func suggestions(in json: [String: Any]) -> [YouTubeMusicSearchSuggestion] {
-        var result: [YouTubeMusicSearchSuggestion] = []
-        YouTubeFeedParser.walk(json) { renderer, key in
-            guard key == "searchSuggestionRenderer",
-                  let suggestion = renderer["suggestion"] as? [String: Any],
-                  let text = InnerTubeJSON.runsText(suggestion)
-            else { return }
-            let navEndpoint = renderer["navigationEndpoint"] as? [String: Any]
-            let endpoint = navEndpoint?["searchEndpoint"] as? [String: Any]
-            let query = (endpoint?["query"] as? String) ?? text
-            result.append(YouTubeMusicSearchSuggestion(
+    public static func suggestions(in page: JSONNode) -> [YouTubeMusicSearchSuggestion] {
+        var suggestions: [YouTubeMusicSearchSuggestion] = []
+        page.forEach(["searchSuggestionRenderer"]) { row, _ in
+            guard let text = row["suggestion"]?.text else { return true }
+            let endpoint = row.at("navigationEndpoint", "searchEndpoint")
+            suggestions.append(YouTubeMusicSearchSuggestion(
                 text: text,
-                query: query,
-                params: endpoint?["params"] as? String,
-                browseId: endpoint?["browseId"] as? String
+                query: endpoint?["query"]?.string ?? text,
+                params: endpoint?["params"]?.string,
+                browseId: endpoint?["browseId"]?.string
             ))
+            return true
         }
-        return result
+        return suggestions
     }
 }

@@ -10,14 +10,9 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 @Suite("Channel search tab")
 struct ChannelSearchParamsTests {
-    private let channelPage = jsonObject(#"""
+    private let channelPage = jsonNode(#"""
     {"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [
       {"tabRenderer": {"title": "Posts", "selected": true,
         "endpoint": {"browseEndpoint": {"browseId": "UCabc", "params": "posts-params"}}}},
@@ -34,7 +29,7 @@ struct ChannelSearchParamsTests {
 
     @Test("The single-column layout has its Search tab too")
     func singleColumn() {
-        let page = jsonObject(#"""
+        let page = jsonNode(#"""
         {"contents": {"singleColumnBrowseResultsRenderer": {"tabs": [
           {"expandableTabRenderer": {"endpoint": {"browseEndpoint": {"params": "app-search"}}}}
         ]}}}
@@ -44,8 +39,8 @@ struct ChannelSearchParamsTests {
 
     @Test("No Search tab, no params")
     func missing() {
-        #expect(YouTubeFeeds.channelSearchParams(in: [:]) == nil)
-        let tabsOnly = jsonObject(#"""
+        #expect(YouTubeFeeds.channelSearchParams(in: .empty) == nil)
+        let tabsOnly = jsonNode(#"""
         {"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"title": "Videos"}}]}}}
         """#)
         #expect(YouTubeFeeds.channelSearchParams(in: tabsOnly) == nil)

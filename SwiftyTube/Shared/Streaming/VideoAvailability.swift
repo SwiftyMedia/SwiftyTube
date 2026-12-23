@@ -72,28 +72,13 @@ public actor VideoAvailability {
     /// Watch-endpoint music type of a row (`MUSIC_VIDEO_TYPE_ATV` for
     /// auto-generated art-tracks), from the renderer's own endpoint first,
     /// then the title-run endpoints. Nil when the row carries none.
-    public static func rowMusicVideoType(_ renderer: [String: Any]) -> String? {
-        if let nav = renderer["navigationEndpoint"] as? [String: Any],
-           let type = musicVideoType(in: nav) {
-            return type
-        }
-        guard let flexColumns = renderer["flexColumns"] as? [[String: Any]],
-              let first = flexColumns.first else { return nil }
-        let col = (first["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any])
-            ?? (first["musicResponsiveListItemColumnRenderer"] as? [String: Any])
-        let runs = (col?["text"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
-        for run in runs {
-            if let nav = run["navigationEndpoint"] as? [String: Any],
-               let type = musicVideoType(in: nav) {
-                return type
-            }
-        }
-        return nil
+    public static func rowMusicVideoType(_ row: JSONNode) -> String? {
+        musicVideoType(in: row) ?? (row.flexColumn(0)?["runs"]).elements.compactMap(musicVideoType).first
     }
 
-    private static func musicVideoType(in nav: [String: Any]) -> String? {
-        ((nav["watchEndpoint"] as? [String: Any])?["watchEndpointMusicSupportedConfigs"] as? [String: Any])
-            .flatMap { $0["watchEndpointMusicConfig"] as? [String: Any] }
-            .flatMap { $0["musicVideoType"] as? String }
+    private static func musicVideoType(in item: JSONNode) -> String? {
+        item.at(
+            "navigationEndpoint", "watchEndpoint", "watchEndpointMusicSupportedConfigs", "watchEndpointMusicConfig", "musicVideoType"
+        )?.string
     }
 }

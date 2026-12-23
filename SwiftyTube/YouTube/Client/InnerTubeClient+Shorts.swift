@@ -20,8 +20,9 @@ extension InnerTubeClient {
             "context": contextDict(client: client, locale: nil),
             "sequenceParams": continuation ?? "CA8%3D"
         ]
-        let json = try await post(endpoint: "reel/reel_watch_sequence", body: body, client: client)
-        let page = YouTubeFeedParser.shortsSequence(in: json)
+        let page = YouTubeFeedParser.shortsSequence(
+            in: try await postNode(endpoint: "reel/reel_watch_sequence", body: body, client: client)
+        )
         guard continuation == nil,
               page.videoIds.count <= 3,
               let next = page.continuation else {

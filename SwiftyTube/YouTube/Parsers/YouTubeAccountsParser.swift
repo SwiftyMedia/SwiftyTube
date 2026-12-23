@@ -44,28 +44,25 @@ public struct YouTubeChannelIdentity: Sendable, Hashable, Identifiable {
 
 public enum YouTubeAccountsParser {
     /// Every switchable channel in an `account/accounts_list` response, in its order
-    public static func channels(in json: [String: Any]) -> [YouTubeChannelIdentity] {
+    public static func channels(in page: JSONNode) -> [YouTubeChannelIdentity] {
         var channels: [YouTubeChannelIdentity] = []
-        YouTubeFeedParser.walk(json) { renderer, key in
-            guard key == "accountItemRenderer" || key == "accountItem",
-                  renderer["isDisabled"] as? Bool != true,
-                  let name = InnerTubeDecode.runsTextTolerant(renderer["accountName"]), !name.isEmpty else { return }
-            let tokens = InnerTubeDecode.array(
-                at: ["serviceEndpoint", "selectActiveIdentityEndpoint", "supportedTokens"], in: renderer
-            ) ?? []
-            let signin = tokens.lazy.compactMap { InnerTubeDecode.string(at: ["accountSigninToken", "signinUrl"], in: $0) }.first
+        page.forEach(["accountItemRenderer", "accountItem"]) { row, _ in
+            guard row["isDisabled"]?.bool != true, let name = row["accountName"]?.text, !name.isEmpty else { return true }
+            let tokens = row.at("serviceEndpoint", "selectActiveIdentityEndpoint", "supportedTokens").elements
+            let signin = tokens.compactMap { $0.at("accountSigninToken", "signinUrl")?.string }.first
             let query = signin.flatMap { URLComponents(string: $0)?.queryItems } ?? []
-            let pageId = tokens.lazy.compactMap { InnerTubeDecode.string(at: ["pageIdToken", "pageId"], in: $0) }.first
+            let pageId = tokens.compactMap { $0.at("pageIdToken", "pageId")?.string }.first
                 ?? query.first { $0.name == "pageid" }?.value
             channels.append(YouTubeChannelIdentity(
                 name: name,
-                handle: InnerTubeDecode.runsTextTolerant(renderer["channelHandle"]),
-                photoURL: InnerTubeDecode.thumbnailURLWithScheme(renderer["accountPhoto"]),
-                byline: InnerTubeDecode.runsTextTolerant(renderer["accountByline"]),
-                isSelected: renderer["isSelected"] as? Bool ?? false,
+                handle: row["channelHandle"]?.text,
+                photoURL: row["accountPhoto"]?.thumbnailURLWithScheme,
+                byline: row["accountByline"]?.text,
+                isSelected: row["isSelected"]?.bool ?? false,
                 authUserIndex: query.first { $0.name == "authuser" }?.value.flatMap(Int.init) ?? 0,
                 pageId: pageId.flatMap { $0.isEmpty ? nil : $0 }
             ))
+            return true
         }
         return channels
     }

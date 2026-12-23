@@ -10,15 +10,10 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 /// Shapes copied from real `get_live_chat` responses, trimmed.
 @Suite("Live chat parser")
 struct LiveChatParserTests {
-    private let firstPage = jsonObject(#"""
+    private let firstPage = jsonNode(#"""
     { "continuationContents": { "liveChatContinuation": {
       "continuations": [{ "invalidationContinuationData": { "timeoutMs": 10000, "continuation": "NEXT" } }],
       "actions": [
@@ -148,7 +143,7 @@ struct LiveChatParserTests {
 
     @Test("Signed-in input panel exposes send params")
     func inputPanel() {
-        let page = LiveChatParser.page(in: jsonObject(#"""
+        let page = LiveChatParser.page(in: jsonNode(#"""
         { "continuationContents": { "liveChatContinuation": {
           "continuations": [{ "timedContinuationData": { "timeoutMs": 5000, "continuation": "T" } }],
           "actionPanel": { "liveChatMessageInputRenderer": {
@@ -166,7 +161,7 @@ struct LiveChatParserTests {
 
     @Test("Restricted chat explains why")
     func restrictedPanel() {
-        let page = LiveChatParser.page(in: jsonObject(#"""
+        let page = LiveChatParser.page(in: jsonNode(#"""
         { "continuationContents": { "liveChatContinuation": {
           "actionPanel": { "liveChatRestrictedParticipationRenderer": {
             "message": { "runs": [{ "text": "Subscribers-only mode" }] } } }
@@ -178,25 +173,25 @@ struct LiveChatParserTests {
 
     @Test("An ended chat has no continuation")
     func endedChat() {
-        let page = LiveChatParser.page(in: jsonObject(#"{ "responseContext": {} }"#))
+        let page = LiveChatParser.page(in: jsonNode(#"{ "responseContext": {} }"#))
         #expect(page.continuation == nil)
         #expect(page.actions.isEmpty)
     }
 
     @Test("Chat source from /next: live, replay, or disabled with a reason")
     func chatSource() {
-        let live = jsonObject(#"""
+        let live = jsonNode(#"""
         { "contents": { "twoColumnWatchNextResults": { "conversationBar": { "liveChatRenderer": {
           "continuations": [{ "reloadContinuationData": { "continuation": "START" } }]
         } } } } }
         """#)
-        let replay = jsonObject(#"""
+        let replay = jsonNode(#"""
         { "contents": { "twoColumnWatchNextResults": { "conversationBar": { "liveChatRenderer": {
           "isReplay": true,
           "continuations": [{ "reloadContinuationData": { "continuation": "REPLAY" } }]
         } } } } }
         """#)
-        let disabled = jsonObject(#"""
+        let disabled = jsonNode(#"""
         { "contents": { "twoColumnWatchNextResults": { "conversationBar": { "conversationBarRenderer": {
           "availabilityMessage": { "messageRenderer": { "text": { "runs": [
             { "text": "Chat is disabled for this live stream." }
@@ -217,7 +212,7 @@ struct LiveChatParserTests {
 
     @Test("Replay batches: offsets, next and seek tokens, replay views")
     func replayPage() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "continuationContents": { "liveChatContinuation": {
           "isReplay": true,
           "continuations": [
@@ -265,14 +260,14 @@ struct LiveChatParserTests {
         }
         #expect(ids == ["welcome", "early", "late"])
 
-        let ended = LiveChatParser.replayPage(in: jsonObject(#"{ "responseContext": {} }"#))
+        let ended = LiveChatParser.replayPage(in: jsonNode(#"{ "responseContext": {} }"#))
         #expect(ended.items.isEmpty)
         #expect(ended.continuation == nil)
     }
 
     @Test("Sent message echo")
     func sentMessage() {
-        let echo = jsonObject(#"""
+        let echo = jsonNode(#"""
         { "actions": [{ "addChatItemAction": { "item": { "liveChatTextMessageRenderer": {
           "id": "mine", "authorName": { "simpleText": "@me" }, "message": { "runs": [{ "text": "hello" }] }
         } } } }] }
@@ -282,7 +277,7 @@ struct LiveChatParserTests {
 
     @Test("Watch page marks live videos and reads 'watching now'")
     func watchLiveFlag() {
-        let next = jsonObject(#"""
+        let next = jsonNode(#"""
         { "contents": { "twoColumnWatchNextResults": { "results": { "results": { "contents": [
           { "videoPrimaryInfoRenderer": {
               "title": { "runs": [{ "text": "News" }] },

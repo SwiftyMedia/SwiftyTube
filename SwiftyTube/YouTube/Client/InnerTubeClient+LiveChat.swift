@@ -19,8 +19,7 @@ extension InnerTubeClient {
             "context": contextDict(client: client, locale: nil),
             "continuation": continuation
         ]
-        let json = try await post(endpoint: "live_chat/get_live_chat", body: body, client: client)
-        return LiveChatParser.page(in: json)
+        return LiveChatParser.page(in: try await postNode(endpoint: "live_chat/get_live_chat", body: body, client: client))
     }
 
     /// A batch of a finished stream's chat replay. Start with a replay
@@ -37,8 +36,7 @@ extension InnerTubeClient {
             "continuation": continuation,
             "currentPlayerState": ["playerOffsetMs": String(Int(max(playerOffset, 0) * 1000))]
         ]
-        let json = try await post(endpoint: "live_chat/get_live_chat_replay", body: body, client: client)
-        return LiveChatParser.replayPage(in: json)
+        return LiveChatParser.replayPage(in: try await postNode(endpoint: "live_chat/get_live_chat_replay", body: body, client: client))
     }
 
     /// Posts a chat message as the signed-in account. `params` comes from
@@ -55,7 +53,6 @@ extension InnerTubeClient {
             "richMessage": ["textSegments": [["text": text]]],
             "clientMessageId": UUID().uuidString
         ]
-        let json = try await post(endpoint: "live_chat/send_message", body: body, client: client)
-        return LiveChatParser.sentMessage(in: json)
+        return LiveChatParser.sentMessage(in: try await postNode(endpoint: "live_chat/send_message", body: body, client: client))
     }
 }

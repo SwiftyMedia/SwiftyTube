@@ -95,7 +95,7 @@ struct UploadedLibraryParserTests {
             UploadFixtures.songRow(videoId: "vid2", entityId: "t_po_two", title: "Second", artist: "Me", album: "Demos", duration: "1:02:03")
         ], continuation: "next-page")
 
-        let songs = UploadedLibraryParser.songs(in: page)
+        let songs = UploadedLibraryParser.songs(in: .converted(page))
 
         #expect(songs.map(\.videoId) == ["vid1", "vid2"])
         let first = try #require(songs.first)
@@ -106,29 +106,29 @@ struct UploadedLibraryParserTests {
         #expect(first.duration == 185)
         #expect(first.thumbnailUrl == "https://lh3.googleusercontent.com/vid1=w120")
         #expect(songs[1].duration == 3723)
-        #expect(UploadedLibraryParser.continuationToken(in: page) == "next-page")
+        #expect(UploadedLibraryParser.continuationToken(in: .converted(page)) == "next-page")
     }
 
     @Test("Continuation pages parse in both the shelf and the appended-items shapes")
     func continuations() {
         let row = UploadFixtures.songRow(videoId: "vid3", entityId: "t_po_3", title: "Third", artist: "Me", album: "Demos", duration: "2:00")
         let shelf = UploadFixtures.songsContinuation([row], continuation: nil)
-        #expect(UploadedLibraryParser.songs(in: shelf).map(\.videoId) == ["vid3"])
-        #expect(UploadedLibraryParser.continuationToken(in: shelf) == nil)
+        #expect(UploadedLibraryParser.songs(in: .converted(shelf)).map(\.videoId) == ["vid3"])
+        #expect(UploadedLibraryParser.continuationToken(in: .converted(shelf)) == nil)
 
         let appended: [String: Any] = ["onResponseReceivedActions": [["appendContinuationItemsAction": ["continuationItems": [
             row,
             ["continuationItemRenderer": ["continuationEndpoint": ["continuationCommand": ["token": "page-3"]]]]
         ]]]]]
-        #expect(UploadedLibraryParser.songs(in: appended).map(\.videoId) == ["vid3"])
-        #expect(UploadedLibraryParser.continuationToken(in: appended) == "page-3")
+        #expect(UploadedLibraryParser.songs(in: .converted(appended)).map(\.videoId) == ["vid3"])
+        #expect(UploadedLibraryParser.continuationToken(in: .converted(appended)) == "page-3")
     }
 
     @Test("A page without uploads parses to nothing")
     func emptyPage() {
         let message: [String: Any] = ["messageRenderer": [String: Any]()]
         let page = UploadFixtures.browsePage(sections: [["itemSectionRenderer": ["contents": [message]]]])
-        #expect(UploadedLibraryParser.songs(in: page).isEmpty)
-        #expect(UploadedLibraryParser.continuationToken(in: page) == nil)
+        #expect(UploadedLibraryParser.songs(in: .converted(page)).isEmpty)
+        #expect(UploadedLibraryParser.continuationToken(in: .converted(page)) == nil)
     }
 }

@@ -12,15 +12,15 @@ let tube = InnerTubeClient(config: .youtube) // WEB client
 Feeds and channel tabs are just browse ids / `params`:
 
 ```swift
-let home = try await tube.browse(browseId: YouTubeFeeds.home)
-let shorts = try await tube.browse(browseId: YouTubeFeeds.shorts)
-let subs = try await tube.browse(browseId: YouTubeFeeds.subscriptions)
-let historyJSON = try await tube.browse(browseId: YouTubeFeeds.history) // signed in only
-let liked = try await tube.browse(browseId: YouTubeFeeds.playlistBrowseId(YouTubeFeeds.likedVideosPlaylistId))
-let comments = try await tube.next(continuation: commentsToken)    // also related rows
+let home = try await tube.browseNode(browseId: YouTubeFeeds.home)
+let shorts = try await tube.browseNode(browseId: YouTubeFeeds.shorts)
+let subs = try await tube.browseNode(browseId: YouTubeFeeds.subscriptions)
+let history = try await tube.browseNode(browseId: YouTubeFeeds.history) // signed in only
+let liked = try await tube.browseNode(browseId: YouTubeFeeds.playlistBrowseId(YouTubeFeeds.likedVideosPlaylistId))
+let comments = try await tube.nextNode(continuation: commentsToken)    // also related rows
 
 // Reuse the tab params YouTube hands back rather than hardcoding them:
-let tabs = YouTubeFeeds.channelTabs(in: try await tube.browse(browseId: channelId))
+let tabs = YouTubeFeeds.channelTabs(in: try await tube.browseNode(browseId: channelId))
 
 try await tube.dislike(videoId: id)
 ```
@@ -37,12 +37,12 @@ YouTube's topic channels still answer signed out. Their home tabs are
 shelves of what's popular:
 
 ```swift
-let json = try await tube.browse(browseId: YouTubeFeeds.Topic.music) // .sports, .live, .news
+let json = try await tube.browseNode(browseId: YouTubeFeeds.Topic.music) // .sports, .live, .news
 let popular = YouTubeFeedParser.videos(in: json)
 ```
 
 A guest feed can combine these with the related videos of what the person
-has watched (`YouTubeWatchParser.watch(in: try await tube.next(videoId:),
+has watched (`YouTubeWatchParser.watch(in: try await tube.nextNode(videoId:),
 videoId:).related`), since search and playback work fine without signing in.
 
 ### Subscribed channels
@@ -52,9 +52,9 @@ videoId:).related`), since search and playback work fine without signing in.
 to. Signed in only:
 
 ```swift
-let json = try await tube.browse(browseId: YouTubeFeeds.subscribedChannels)
+let json = try await tube.browseNode(browseId: YouTubeFeeds.subscribedChannels)
 let channels = YouTubeFeedParser.channels(in: json) // .channelId, .handle, .subscriberCountText, .thumbnailURL
-let next = YouTubeFeedParser.continuation(in: json) // → tube.browse(continuation:)
+let next = YouTubeFeedParser.continuation(in: json) // → tube.browseNode(continuation:)
 ```
 
 ## Search
@@ -65,12 +65,12 @@ Filters and sort combine in one `YouTubeSearchOptions`; its `params` is the
 ```swift
 let options = YouTubeSearchOptions(type: .video, duration: .long, sort: .viewCount)
 let results = YouTubeFeedParser.searchResults(
-    in: try await tube.search(query: "swift", params: options.params)
+    in: try await tube.searchNode(query: "swift", params: options.params)
 )
 
 // The token carries the filters, so later pages need only the query:
 let page2 = YouTubeFeedParser.searchResults(
-    in: try await tube.search(query: "swift", continuation: results.continuation!)
+    in: try await tube.searchNode(query: "swift", continuation: results.continuation!)
 )
 ```
 
@@ -121,10 +121,10 @@ if let correction = results.correction {
         // "Search instead for <originalQuery>":
         var exact = options
         exact.correctsSpelling = false
-        _ = try await tube.search(query: correction.originalQuery!, params: exact.params)
+        _ = try await tube.searchNode(query: correction.originalQuery!, params: exact.params)
     case .didYouMean:
         // Results are for what was typed; YouTube suggests correction.correctedQuery.
-        _ = try await tube.search(query: correction.correctedQuery, params: options.params)
+        _ = try await tube.searchNode(query: correction.correctedQuery, params: options.params)
     }
 }
 ```
@@ -145,18 +145,18 @@ sent.
 
 ## Parsing feeds, watch pages and channels
 
-Responses are raw JSON, so `YouTubeFeedParser`, `YouTubeWatchParser` and
+A response is a `JSONNode`, so `YouTubeFeedParser`, `YouTubeWatchParser` and
 `YouTubeChannelParser` turn them into models. Current YouTube renders most rows as
 `lockupViewModel` (channel tabs, related, search) mixed with classic
 `videoRenderer`s; the parsers handle both:
 
 ```swift
-let watch = YouTubeWatchParser.watch(in: try await tube.next(videoId: id), videoId: id)
+let watch = YouTubeWatchParser.watch(in: try await tube.nextNode(videoId: id), videoId: id)
 // watch.video / .related / .continuation / .chapters / .isSubscribed
 // watch.details / .liveChat / .chatUnavailableMessage
 // watch.transcriptParams / .commentsContinuation / .commentCountText
 
-let page = YouTubeChannelParser.channelPage(in: try await tube.browse(browseId: channelId))
+let page = YouTubeChannelParser.channelPage(in: try await tube.browseNode(browseId: channelId))
 // page.channel / .bannerURL / .tabs / .videos / .playlists / .continuation
 ```
 
@@ -230,12 +230,12 @@ hashtag link in a description already carries them
 such as one from `details.hashtags`, resolve its web link first:
 
 ```swift
-let resolved = try await tube.resolveURL("https://www.youtube.com/hashtag/minecraft")
+let resolved = try await tube.resolveURLNode("https://www.youtube.com/hashtag/minecraft")
 if let params = YouTubeHashtagParser.browseParams(inResolved: resolved) {
-    let json = try await tube.browse(browseId: YouTubeHashtagParser.browseId, params: params)
+    let json = try await tube.browseNode(browseId: YouTubeHashtagParser.browseId, params: params)
     let page = YouTubeHashtagParser.page(in: json, tag: "minecraft")
     // page.title "#minecraft" / .statsText "49M videos • 5.8M channels"
-    // page.videos / .continuation → tube.browse(continuation:)
+    // page.videos / .continuation → tube.browseNode(continuation:)
 }
 ```
 
@@ -250,7 +250,7 @@ has a different one):
 ```swift
 let more = try await tube.moreRelatedVideos(continuation: watch.continuation!)
 // more.videos — next batch, in order; more.continuation — nil after the last
-// Raw JSON: YouTubeWatchParser.relatedPage(in: try await tube.next(continuation: token))
+// By hand: YouTubeWatchParser.relatedPage(in: try await tube.nextNode(continuation: token))
 ```
 
 Watch-next lockups name the channel without a link, so `channelId` comes from
@@ -276,14 +276,14 @@ recommend channel" isn't picked up by mistake. Signed-out rows have none.
 ### Channel pages and tabs
 
 ```swift
-let page = YouTubeChannelParser.channelPage(in: try await tube.browse(browseId: channelId))
+let page = YouTubeChannelParser.channelPage(in: try await tube.browseNode(browseId: channelId))
 page.channel?.handle   // "minecraft", without the "@"
 page.bannerURL
 
 if let tab = page.tabs.first(where: { $0.kind == .shorts }) {
-    let json = try await tube.browse(browseId: channelId, params: tab.params)
+    let json = try await tube.browseNode(browseId: channelId, params: tab.params)
     let shorts = YouTubeFeedParser.videos(in: json).filter(\.isShort)
-    let next = YouTubeFeedParser.continuation(in: json) // → tube.browse(continuation:)
+    let next = YouTubeFeedParser.continuation(in: json) // → tube.browseNode(continuation:)
 }
 ```
 
@@ -310,11 +310,11 @@ it isn't in `page.tabs`. Take its `params` from the channel page and send them
 with the query:
 
 ```swift
-let json = try await tube.browse(browseId: channelId)
+let json = try await tube.browseNode(browseId: channelId)
 if let params = YouTubeFeeds.channelSearchParams(in: json) {
-    let results = try await tube.browse(browseId: channelId, params: params, query: "redstone")
+    let results = try await tube.browseNode(browseId: channelId, params: params, query: "redstone")
     let videos = YouTubeFeedParser.videos(in: results)
-    let next = YouTubeFeedParser.continuation(in: results) // → tube.browse(continuation:)
+    let next = YouTubeFeedParser.continuation(in: results) // → tube.browseNode(continuation:)
 }
 ```
 
@@ -327,9 +327,9 @@ it:
 
 ```swift
 if let tab = page.tabs.first(where: { $0.kind == .posts }) {
-    let json = try await tube.browse(browseId: channelId, params: tab.params)
+    let json = try await tube.browseNode(browseId: channelId, params: tab.params)
     let posts = YouTubePostsParser.posts(in: json)     // in order, one per post id
-    let next = YouTubeFeedParser.continuation(in: json) // → tube.browse(continuation:)
+    let next = YouTubeFeedParser.continuation(in: json) // → tube.browseNode(continuation:)
 }
 ```
 
@@ -382,11 +382,11 @@ A post's comments are on its own page, `FEpost_detail` with
 `post.commentsParams`, and page with `/browse` rather than `/next`:
 
 ```swift
-let json = try await tube.browse(browseId: "FEpost_detail", params: post.commentsParams!)
+let json = try await tube.browseNode(browseId: "FEpost_detail", params: post.commentsParams!)
 let detail = YouTubePostsParser.posts(in: json).first // the post itself
 if let token = CommentsParser.findInitialCommentsToken(in: json) {
-    let page = CommentsParser.parseCommentsPage(try await tube.browse(continuation: token))
-    // page.nextPageToken → tube.browse(continuation:) as well
+    let page = CommentsParser.parseCommentsPage(try await tube.browseNode(continuation: token))
+    // page.nextPageToken → tube.browseNode(continuation:) as well
 }
 ```
 
@@ -495,7 +495,7 @@ let chinese = track.translated(to: languages.first { $0.code == "zh-Hans" }!)
 ```
 
 `YouTubeWatchParser.watch(...).transcriptParams` and
-`tube.transcript(params:)` remain available for signed-in callers that can supply a
+`tube.transcriptNode(params:)` remain available for signed-in callers that can supply a
 PoToken.
 
 ## Video playback
@@ -665,7 +665,7 @@ parses a spec string by itself.
 `watch.liveChat` says where the chat starts: live chat while broadcasting,
 chat replay for finished streams and premieres. When a stream has no chat,
 `watch.chatUnavailableMessage` says why ("Chat is disabled for this live
-stream."). From raw `/next` JSON: `LiveChatParser.source(inNext:)` and
+stream."). From a `/next` page: `LiveChatParser.source(inNext:)` and
 `unavailableMessage(inNext:)`.
 
 ### While live
@@ -743,12 +743,12 @@ The bell's inbox. Signed in only; these calls default to the WEB client. The
 per-channel bell setting is in [Usage → Channel notifications](Usage.md#channel-notifications).
 
 ```swift
-let page = YouTubeNotificationsParser.page(in: try await tube.notificationMenu())
+let page = YouTubeNotificationsParser.page(in: try await tube.notificationMenuNode())
 // page.items — [YouTubeNotification], newest first
-// page.continuation — feed back into notificationMenu(continuation:) for older ones
+// page.continuation — feed back into notificationMenuNode(continuation:) for older ones
 
 let unseen = YouTubeNotificationsParser.unseenCount(
-    in: try await tube.unseenNotificationCount()
+    in: try await tube.unseenNotificationCountNode()
 ) // the bell's badge: new since the inbox was last opened
 ```
 
@@ -770,7 +770,7 @@ on youtube.com; resolve it to get a target back:
 
 ```swift
 if let url = item.webURL {
-    let target = YouTubeNotificationsParser.target(inResolved: try await tube.resolveURL(url))
+    let target = YouTubeNotificationsParser.target(inResolved: try await tube.resolveURLNode(url))
 }
 ```
 
@@ -810,11 +810,11 @@ languages and anything it doesn't recognize; show `message` then.
 
 ## Links
 
-`resolveURL` turns any youtube.com link into the call that opens it
+`resolveURLNode` turns any youtube.com link into the call that opens it
 (`navigation/resolve_url`):
 
 ```swift
-let json = try await tube.resolveURL("https://www.youtube.com/@minecraft")
+let json = try await tube.resolveURLNode("https://www.youtube.com/@minecraft")
 let target = YouTubeNotificationsParser.target(inResolved: json) // .video, .short, .browse or .url
 
 let channelId = try await tube.resolveChannelId("https://www.youtube.com/@minecraft")

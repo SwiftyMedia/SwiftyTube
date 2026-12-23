@@ -56,35 +56,35 @@ struct FormattingTests {
 
     @Test("Renderer duration tries every known shape in order")
     func rendererDuration() {
-        #expect(DurationFormat.parseRendererDuration([:]) == 0)
-        #expect(DurationFormat.parseRendererDuration(["lengthSeconds": "200"]) == 200)
-        #expect(DurationFormat.parseRendererDuration(["lengthSeconds": 200]) == 200)
-        #expect(DurationFormat.parseRendererDuration(["lengthSeconds": "-5"]) == 0)
-        #expect(DurationFormat.parseRendererDuration(["lengthSeconds": -5]) == 0)
-        #expect(DurationFormat.parseRendererDuration(["lengthSeconds": "99999999999999999999"]) == 0)
+        #expect(DurationFormat.parseRendererDuration(.empty) == 0)
+        #expect(DurationFormat.parseRendererDuration(.converted(["lengthSeconds": "200"])) == 200)
+        #expect(DurationFormat.parseRendererDuration(.converted(["lengthSeconds": 200])) == 200)
+        #expect(DurationFormat.parseRendererDuration(.converted(["lengthSeconds": "-5"])) == 0)
+        #expect(DurationFormat.parseRendererDuration(.converted(["lengthSeconds": -5])) == 0)
+        #expect(DurationFormat.parseRendererDuration(.converted(["lengthSeconds": "99999999999999999999"])) == 0)
         #expect(
-            DurationFormat.parseRendererDuration(["lengthText": ["runs": [["text": "3:25"]]]]) == 205
+            DurationFormat.parseRendererDuration(.converted(["lengthText": ["runs": [["text": "3:25"]]]])) == 205
         )
         #expect(
-            DurationFormat.parseRendererDuration([
+            DurationFormat.parseRendererDuration(.converted([
                 "badges": [["musicInlineBadgeRenderer": ["text": ["runs": [["text": "4:01"]]]]]]
-            ]) == 241
+            ])) == 241
         )
         #expect(
-            DurationFormat.parseRendererDuration([
+            DurationFormat.parseRendererDuration(.converted([
                 "subtitle": ["runs": [["text": "Song"], ["text": " • "], ["text": "2:30"]]]
-            ]) == 150
+            ])) == 150
         )
         #expect(
-            DurationFormat.parseRendererDuration([
+            DurationFormat.parseRendererDuration(.converted([
                 "subtitle": ["runs": [
                     ["text": "Video"], ["text": " • "], ["text": "Aria"],
                     ["text": " • "], ["text": "1:33:21"], ["text": " • "], ["text": "42K views"]
                 ]]
-            ]) == 5601
+            ])) == 5601
         )
         #expect(
-            DurationFormat.parseRendererDuration([
+            DurationFormat.parseRendererDuration(.converted([
                 "flexColumns": [[
                     "musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "x"]]]]
                 ], [
@@ -92,14 +92,14 @@ struct FormattingTests {
                         ["text": "Artist"], ["text": " • "], ["text": "5:00"]
                     ]]]
                 ]]
-            ]) == 300
+            ])) == 300
         )
         #expect(
-            DurationFormat.parseRendererDuration([
+            DurationFormat.parseRendererDuration(.converted([
                 "fixedColumns": [[
                     "musicResponsiveListItemFixedColumnRenderer": ["text": ["runs": [["text": "1:00"]]]]
                 ]]
-            ]) == 60
+            ])) == 60
         )
     }
 
@@ -124,7 +124,7 @@ struct FormattingTests {
                 ]]
             ]]]]]
         ]]]]]
-        let playlists = LibraryBrowseParser.extractCommunityPlaylists(from: json)
+        let playlists = LibraryBrowseParser.extractCommunityPlaylists(from: .converted(json))
         #expect(playlists.map(\.browseId) == ["VLPL1"])
         #expect(LibraryBrowseParser.normalizePlaylistId("VLPL1") == "PL1")
         #expect(LibraryBrowseParser.normalizePlaylistId("PL1") == "PL1")

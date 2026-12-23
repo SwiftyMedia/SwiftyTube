@@ -10,11 +10,6 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 private func playerResponse(_ json: String) throws -> PlayerResponse {
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -26,8 +21,8 @@ private func playerResponse(_ json: String) throws -> PlayerResponse {
 struct YouTubeWatchExtrasTests {
     @Test("Caption languages are listed when a track can be translated")
     func captionLanguages() {
-        func body(translatable: Bool) -> [String: Any] {
-            jsonObject(#"""
+        func body(translatable: Bool) -> JSONNode {
+            jsonNode(#"""
             { "captions": { "playerCaptionsTracklistRenderer": {
                 "captionTracks": [{ "baseUrl": "https://www.youtube.com/api/timedtext?v=x", "isTranslatable": \#(translatable) }],
                 "translationLanguages": [
@@ -43,7 +38,7 @@ struct YouTubeWatchExtrasTests {
             YouTubeCaptionLanguage(code: "iw", name: "Hebrew")
         ])
         #expect(YouTubeWatchParser.captionLanguages(in: body(translatable: false)).isEmpty)
-        #expect(YouTubeWatchParser.captionLanguages(in: [:]).isEmpty)
+        #expect(YouTubeWatchParser.captionLanguages(in: .empty).isEmpty)
     }
 
     @Test("A translated track asks for one language and remembers where it came from")
@@ -71,7 +66,7 @@ struct YouTubeWatchExtrasTests {
 
     @Test("The heatmap is read apart from the chapter markers, with its labels")
     func heatmap() throws {
-        let heatmap = try #require(YouTubeWatchParser.heatmap(in: jsonObject(#"""
+        let heatmap = try #require(YouTubeWatchParser.heatmap(in: jsonNode(#"""
         { "frameworkUpdates": { "entityBatchUpdate": { "mutations": [
             { "payload": { "macroMarkersListEntity": { "markersList": { "markerType": "MARKER_TYPE_CHAPTERS", "markers": [] } } } },
             { "payload": { "macroMarkersListEntity": { "markersList": {
@@ -87,12 +82,12 @@ struct YouTubeWatchExtrasTests {
         #expect(heatmap.markers.map(\.startSeconds) == [0, 2.14])
         #expect(heatmap.markers.map(\.intensity) == [1, 0.25])
         #expect(heatmap.peakSeconds == [2.14])
-        #expect(YouTubeWatchParser.heatmap(in: [:]) == nil)
+        #expect(YouTubeWatchParser.heatmap(in: .empty) == nil)
     }
 
     @Test("Cards take their times from the player's list, past notices that aren't cards")
     func infoCards() {
-        let cards = YouTubeWatchParser.infoCards(in: jsonObject(#"""
+        let cards = YouTubeWatchParser.infoCards(in: jsonNode(#"""
         {
             "cards": { "cardCollectionRenderer": { "cards": [
                 { "cardRenderer": {
@@ -133,7 +128,7 @@ struct YouTubeWatchExtrasTests {
 
     @Test("A card list that doesn't match the cues keeps its cards without times")
     func infoCardsWithoutCues() {
-        let cards = YouTubeWatchParser.infoCards(in: jsonObject(#"""
+        let cards = YouTubeWatchParser.infoCards(in: jsonNode(#"""
         { "engagementPanels": [{ "videoDescriptionInfocardsSectionRenderer": { "infocards": [
             { "compactInfocardRenderer": { "content": { "structuredDescriptionPlaylistLockupRenderer": {
                 "title": { "simpleText": "Mix" },
@@ -150,7 +145,7 @@ struct YouTubeWatchExtrasTests {
 
     @Test("The report params come from the video's own menu")
     func reportParams() {
-        let params = YouTubeWatchParser.reportParams(in: jsonObject(#"""
+        let params = YouTubeWatchParser.reportParams(in: jsonNode(#"""
         { "contents": { "results": [{ "videoPrimaryInfoRenderer": { "videoActions": { "menuRenderer": { "items": [
             { "menuServiceItemRenderer": { "icon": { "iconType": "FLAG" }, "serviceEndpoint": {
                 "showEngagementPanelEndpoint": {
@@ -166,11 +161,14 @@ struct YouTubeWatchExtrasTests {
         // A real clip's, without the description after its title
         let whole = "kgMwChpVZ3l0WktwZWhnLWhFTUJTbjNGNEFhQUJDURDI4gEYlLYCIgrinILvuI8gYWly"
         let params = "kgOgAQoaVWd5dFpLcGVoZy1oRU1CU24zRjRBYUFCQ1EQyOIBGJS2AiIK4pyC77iPIGFpcipuMTAgc2Vjb25kcyDCtyBDbGlwcGVkIGJ5IGdndHlsZXJyIMK3"
-        let clip = YouTubeWatchParser.clip(inResolved: ["endpoint": ["watchEndpoint": ["videoId": "ScPX26pdQik", "params": whole]]])
-        #expect(clip == YouTubeClip(videoId: "ScPX26pdQik", startSeconds: 29, endSeconds: 39.7, title: "✂️ air"))
+        func clip(_ endpoint: String) -> YouTubeClip? {
+            YouTubeWatchParser.clip(inResolved: jsonNode(#"{ "endpoint": { "watchEndpoint": \#(endpoint) } }"#))
+        }
+        #expect(clip(#"{ "videoId": "ScPX26pdQik", "params": "\#(whole)" }"#)
+            == YouTubeClip(videoId: "ScPX26pdQik", startSeconds: 29, endSeconds: 39.7, title: "✂️ air"))
         // A cut-off or missing value isn't a clip
-        #expect(YouTubeWatchParser.clip(inResolved: ["endpoint": ["watchEndpoint": ["videoId": "x", "params": params]]]) == nil)
-        #expect(YouTubeWatchParser.clip(inResolved: ["endpoint": ["watchEndpoint": ["videoId": "x"]]]) == nil)
+        #expect(clip(#"{ "videoId": "x", "params": "\#(params)" }"#) == nil)
+        #expect(clip(#"{ "videoId": "x" }"#) == nil)
     }
 
     @Test("End screen elements keep their place, time and target")

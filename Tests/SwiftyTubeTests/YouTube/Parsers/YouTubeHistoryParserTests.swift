@@ -55,7 +55,7 @@ struct YouTubeHistoryParserTests {
         let json: [String: Any] = ["contents": ["items": [
             ["lockupViewModel": Self.lockup(videoId: "abc123", removeToken: "TOK_remove_abc")]
         ]]]
-        let page = YouTubeHistoryParser.page(in: json)
+        let page = YouTubeHistoryParser.page(in: .converted(json))
         #expect(page.items.count == 1)
         #expect(page.items.first?.video.videoId == "abc123")
         #expect(page.items.first?.video.title == "Watched video")
@@ -67,7 +67,7 @@ struct YouTubeHistoryParserTests {
         let json: [String: Any] = [
             "lockupViewModel": Self.lockup(videoId: "solo", title: "Solo")
         ]
-        let page = YouTubeHistoryParser.page(in: json)
+        let page = YouTubeHistoryParser.page(in: .converted(json))
         #expect(page.items.first?.video.videoId == "solo")
         #expect(page.items.first?.removeToken == nil)
     }
@@ -77,7 +77,7 @@ struct YouTubeHistoryParserTests {
         let json: [String: Any] = [
             "lockupViewModel": Self.lockup(videoId: "v1", removeToken: "TOK", removeTitle: "从观看记录中移除")
         ]
-        #expect(YouTubeHistoryParser.page(in: json).items.first?.removeToken == "TOK")
+        #expect(YouTubeHistoryParser.page(in: .converted(json)).items.first?.removeToken == "TOK")
     }
 
     @Test("continuation is lifted for pagination")
@@ -88,6 +88,6 @@ struct YouTubeHistoryParserTests {
                 "continuationEndpoint": ["continuationCommand": ["token": "CONT_token"]]
             ]]
         ]
-        #expect(YouTubeHistoryParser.page(in: json).continuation == "CONT_token")
+        #expect(YouTubeHistoryParser.page(in: .converted(json)).continuation == "CONT_token")
     }
 }

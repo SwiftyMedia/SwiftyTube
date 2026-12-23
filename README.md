@@ -48,7 +48,7 @@ Authenticated live tests live in `Tests/SwiftyTubeTests/Live/` — they run only
 
 ## What apps own
 
-UI, databases, settings, Keychain service names, playback. Transport returns raw JSON; the bundled YouTube parsers are optional helpers - you decide the rest.
+UI, databases, settings, Keychain service names, playback. Transport returns the page as a `JSONNode`; the bundled YouTube parsers are optional helpers - you decide the rest.
 
 ## Resources
 

@@ -9,176 +9,119 @@ import Foundation
 
 /// Posts from a channel's Posts tab (`browse` with the tab's `params`) and its continuations
 public enum YouTubePostsParser: Sendable {
-    /// Renderer keys a post comes in
-    static let postKeys = ["backstagePostRenderer", "postRenderer"]
-
     /// Every post in the response, in order, deduped by id; a share carries the post it shares as its attachment
-    public static func posts(in json: [String: Any]) -> [YouTubePost] {
+    public static func posts(in page: JSONNode) -> [YouTubePost] {
         var seen = Set<String>()
         var out: [YouTubePost] = []
-        YouTubeFeedParser.walk(json) { renderer, key in
-            guard key == "backstagePostThreadRenderer",
-                  let thread = renderer["post"] as? [String: Any],
-                  let post = post(inThread: thread),
-                  seen.insert(post.postId).inserted else { return }
-            out.append(post)
+        page.forEach(["backstagePostThreadRenderer"]) { row, _ in
+            if let post = row["post"].flatMap(post(inThread:)), seen.insert(post.postId).inserted { out.append(post) }
+            return true
         }
         return out
     }
 
-    private static func post(inThread thread: [String: Any]) -> YouTubePost? {
-        for key in postKeys {
-            if let renderer = thread[key] as? [String: Any] {
-                return post(from: renderer)
-            }
-        }
-        if let shared = thread["sharedPostRenderer"] as? [String: Any] {
-            return sharedPost(from: shared)
-        }
-        return nil
+    private static func post(inThread thread: JSONNode) -> YouTubePost? {
+        if let row = thread["backstagePostRenderer"] ?? thread["postRenderer"] { return post(from: row) }
+        return thread["sharedPostRenderer"].flatMap(sharedPost(from:))
     }
 
     /// A share as its sharer posted it, with the original post as its attachment
-    static func sharedPost(from renderer: [String: Any]) -> YouTubePost? {
-        guard var share = post(from: renderer) else { return nil }
+    static func sharedPost(from row: JSONNode) -> YouTubePost? {
+        guard var share = post(from: row) else { return nil }
         // Shares keep their author and text under other keys than posts
-        let name = renderer["displayName"]
-        share.authorName = share.authorName ?? InnerTubeDecode.runsTextTolerant(name)
-        share.authorChannelId = share.authorChannelId ?? browseId(inRuns: name)
-        share.authorAvatarURL = share.authorAvatarURL ?? InnerTubeDecode.thumbnailURLWithScheme(renderer["thumbnail"])
-        if share.text.isEmpty {
-            share.text = InnerTubeDecode.runsTextTolerant(renderer["content"]) ?? ""
-        }
-        if let original = (renderer["originalPost"] as? [String: Any]).flatMap(post(inThread:)) {
-            share.attachment = .sharedPost(original)
-        }
+        let name = row["displayName"]
+        share.authorName = share.authorName ?? name?.text
+        share.authorChannelId = share.authorChannelId ?? (name?["runs"]).elements
+            .compactMap { $0.at("navigationEndpoint", "browseEndpoint", "browseId")?.string }.first
+        share.authorAvatarURL = share.authorAvatarURL ?? row["thumbnail"]?.thumbnailURLWithScheme
+        if share.text.isEmpty { share.text = row["content"]?.text ?? "" }
+        if let original = row["originalPost"].flatMap(post(inThread:)) { share.attachment = .sharedPost(original) }
         return share
     }
 
-    /// The first channel a text's runs link to
-    private static func browseId(inRuns text: Any?) -> String? {
-        ((text as? [String: Any])?["runs"] as? [[String: Any]] ?? []).lazy
-            .compactMap { InnerTubeDecode.string(at: ["navigationEndpoint", "browseEndpoint", "browseId"], in: $0) }
-            .first
-    }
-
-    static func post(from renderer: [String: Any]) -> YouTubePost? {
-        guard let postId = renderer["postId"] as? String, !postId.isEmpty else { return nil }
-        let buttons = InnerTubeDecode.dict(at: ["actionButtons", "commentActionButtonsRenderer"], in: renderer) ?? [:]
-        let reply = InnerTubeDecode.dict(at: ["replyButton", "buttonRenderer"], in: buttons)
-        let commentCount = InnerTubeDecode.runsTextTolerant(reply?["text"])
+    static func post(from row: JSONNode) -> YouTubePost? {
+        guard let postId = row["postId"]?.string, !postId.isEmpty else { return nil }
+        let buttons = row.at("actionButtons", "commentActionButtonsRenderer")
+        let like = buttons?.at("likeButton", "toggleButtonRenderer")
+        let dislike = buttons?.at("dislikeButton", "toggleButtonRenderer")
+        let reply = buttons?.at("replyButton", "buttonRenderer")
+        let detail = reply?.at("navigationEndpoint", "browseEndpoint")
         return YouTubePost(
             postId: postId,
-            authorName: InnerTubeDecode.runsTextTolerant(renderer["authorText"]),
-            authorChannelId: InnerTubeDecode.string(at: ["authorEndpoint", "browseEndpoint", "browseId"], in: renderer),
-            authorAvatarURL: InnerTubeDecode.thumbnailURLWithScheme(renderer["authorThumbnail"]),
-            text: InnerTubeDecode.runsTextTolerant(renderer["contentText"]) ?? "",
-            publishedTimeText: InnerTubeDecode.runsTextTolerant(renderer["publishedTimeText"]),
-            likeCountText: InnerTubeDecode.runsTextTolerant(renderer["voteCount"]),
-            commentCountText: commentCount,
-            attachment: (renderer["backstageAttachment"] as? [String: Any]).flatMap(attachment),
-            voteStatus: voteStatus(renderer, buttons: buttons),
-            actions: voteActions(buttons),
-            commentsParams: reply.flatMap { postDetailParams(in: $0["navigationEndpoint"]) }
+            authorName: row["authorText"]?.text,
+            authorChannelId: row.at("authorEndpoint", "browseEndpoint", "browseId")?.string,
+            authorAvatarURL: row["authorThumbnail"]?.thumbnailURLWithScheme,
+            text: row["contentText"]?.text ?? "",
+            publishedTimeText: row["publishedTimeText"]?.text,
+            likeCountText: row["voteCount"]?.text,
+            commentCountText: reply?["text"]?.text,
+            attachment: row["backstageAttachment"].flatMap(attachment),
+            voteStatus: voteStatus(row, like: like, dislike: dislike),
+            // Signed out the buttons only lead to sign-in, so every token is nil
+            actions: YouTubePost.VoteActions(
+                like: commentAction(in: like?["defaultServiceEndpoint"]),
+                unlike: commentAction(in: like?["toggledServiceEndpoint"]),
+                dislike: commentAction(in: dislike?["defaultServiceEndpoint"]),
+                undislike: commentAction(in: dislike?["toggledServiceEndpoint"])
+            ),
+            commentsParams: detail?["browseId"]?.string == "FEpost_detail" ? detail?["params"]?.string : nil
         )
     }
 
-    private static func voteStatus(_ renderer: [String: Any], buttons: [String: Any]) -> YouTubePost.VoteStatus {
-        switch renderer["voteStatus"] as? String {
+    private static func voteStatus(_ row: JSONNode, like: JSONNode?, dislike: JSONNode?) -> YouTubePost.VoteStatus {
+        switch row["voteStatus"]?.string {
         case "LIKE": return .like
         case "DISLIKE": return .dislike
         case "INDIFFERENT": return .none
         default: break
         }
-        if toggle(buttons, "likeButton")?["isToggled"] as? Bool == true { return .like }
-        if toggle(buttons, "dislikeButton")?["isToggled"] as? Bool == true { return .dislike }
-        return .none
+        if like?["isToggled"]?.bool == true { return .like }
+        return dislike?["isToggled"]?.bool == true ? .dislike : .none
     }
 
-    /// Signed out the buttons only lead to sign-in, so every token is nil
-    private static func voteActions(_ buttons: [String: Any]) -> YouTubePost.VoteActions {
-        let like = toggle(buttons, "likeButton")
-        let dislike = toggle(buttons, "dislikeButton")
-        return YouTubePost.VoteActions(
-            like: commentAction(in: like?["defaultServiceEndpoint"]),
-            unlike: commentAction(in: like?["toggledServiceEndpoint"]),
-            dislike: commentAction(in: dislike?["defaultServiceEndpoint"]),
-            undislike: commentAction(in: dislike?["toggledServiceEndpoint"])
+    /// YouTube sometimes wraps the action in a command list
+    static func commentAction(in endpoint: JSONNode?) -> String? {
+        endpoint?.first("performCommentActionEndpoint") { $0["action"]?.string != nil }?["action"]?.string
+    }
+
+    private static func attachment(_ node: JSONNode) -> YouTubePost.Attachment? {
+        if let image = node["backstageImageRenderer"] {
+            return pictureURL(image).map { .images([$0]) }
+        }
+        if let images = node.at("postMultiImageRenderer", "images") {
+            let urls = images.elements.compactMap { $0["backstageImageRenderer"].flatMap(pictureURL) }
+            return urls.isEmpty ? nil : .images(urls)
+        }
+        if let video = node["videoRenderer"] {
+            return YouTubeFeedParser.video(from: video).map { .video($0) }
+        }
+        if let playlist = node["playlistRenderer"] {
+            return YouTubeFeedParser.playlist(from: playlist).map { .playlist($0) }
+        }
+        guard let poll = node["pollRenderer"] else { return nil }
+        let choices = poll["choices"].elements.compactMap(pollChoice)
+        return choices.isEmpty ? nil : .poll(YouTubePost.Poll(totalVotesText: poll["totalVotes"]?.text, choices: choices))
+    }
+
+    private static func pollChoice(_ choice: JSONNode) -> YouTubePost.Poll.Choice? {
+        guard let text = choice["text"]?.text else { return nil }
+        return YouTubePost.Poll.Choice(
+            text: text,
+            imageURL: choice["image"]?.thumbnailURLWithScheme,
+            percentageText: choice["votePercentage"]?.text,
+            isSelected: choice["selected"]?.bool ?? false,
+            selectAction: commentAction(in: choice["selectServiceEndpoint"]),
+            deselectAction: commentAction(in: choice["deselectServiceEndpoint"]),
+            percentageIfSelected: choice["votePercentageIfSelected"]?.text,
+            percentageIfNotSelected: choice["votePercentageIfNotSelected"]?.text,
+            ratioIfSelected: choice["voteRatioIfSelected"]?.double,
+            ratioIfNotSelected: choice["voteRatioIfNotSelected"]?.double
         )
     }
 
-    private static func toggle(_ buttons: [String: Any], _ key: String) -> [String: Any]? {
-        InnerTubeDecode.dict(at: [key, "toggleButtonRenderer"], in: buttons)
-    }
-
-    /// First `performCommentActionEndpoint.action` under `value`; YouTube sometimes wraps it in a command list
-    static func commentAction(in value: Any?, depth: Int = 0) -> String? {
-        guard depth < 8 else { return nil }
-        if let dict = value as? [String: Any] {
-            if let action = InnerTubeDecode.string(at: ["performCommentActionEndpoint", "action"], in: dict) {
-                return action
-            }
-            for nested in dict.values {
-                if let action = commentAction(in: nested, depth: depth + 1) { return action }
-            }
-        } else if let array = value as? [Any] {
-            for nested in array {
-                if let action = commentAction(in: nested, depth: depth + 1) { return action }
-            }
-        }
-        return nil
-    }
-
-    private static func postDetailParams(in endpoint: Any?) -> String? {
-        guard let browse = (endpoint as? [String: Any])?["browseEndpoint"] as? [String: Any],
-              browse["browseId"] as? String == "FEpost_detail" else { return nil }
-        return browse["params"] as? String
-    }
-
-    private static func attachment(_ dict: [String: Any]) -> YouTubePost.Attachment? {
-        if let image = dict["backstageImageRenderer"] as? [String: Any] {
-            return pictureURL(image["image"]).map { .images([$0]) }
-        }
-        if let multi = dict["postMultiImageRenderer"] as? [String: Any] {
-            let urls = (multi["images"] as? [[String: Any]] ?? []).compactMap {
-                pictureURL(($0["backstageImageRenderer"] as? [String: Any])?["image"])
-            }
-            return urls.isEmpty ? nil : .images(urls)
-        }
-        if let video = dict["videoRenderer"] as? [String: Any] {
-            return YouTubeFeedParser.video(from: video, rendererKey: "videoRenderer").map { .video($0) }
-        }
-        if let playlist = dict["playlistRenderer"] as? [String: Any] {
-            return YouTubeFeedParser.playlist(from: playlist).map { .playlist($0) }
-        }
-        if let poll = dict["pollRenderer"] as? [String: Any] {
-            let choices = (poll["choices"] as? [[String: Any]] ?? []).compactMap { choice -> YouTubePost.Poll.Choice? in
-                guard let text = InnerTubeDecode.runsTextTolerant(choice["text"]) else { return nil }
-                return YouTubePost.Poll.Choice(
-                    text: text,
-                    imageURL: InnerTubeDecode.thumbnailURLWithScheme(choice["image"]),
-                    percentageText: InnerTubeDecode.runsTextTolerant(choice["votePercentage"]),
-                    isSelected: choice["selected"] as? Bool ?? false,
-                    selectAction: commentAction(in: choice["selectServiceEndpoint"]),
-                    deselectAction: commentAction(in: choice["deselectServiceEndpoint"]),
-                    percentageIfSelected: InnerTubeDecode.runsTextTolerant(choice["votePercentageIfSelected"]),
-                    percentageIfNotSelected: InnerTubeDecode.runsTextTolerant(choice["votePercentageIfNotSelected"]),
-                    ratioIfSelected: choice["voteRatioIfSelected"] as? Double,
-                    ratioIfNotSelected: choice["voteRatioIfNotSelected"] as? Double
-                )
-            }
-            guard !choices.isEmpty else { return nil }
-            return .poll(YouTubePost.Poll(
-                totalVotesText: InnerTubeDecode.runsTextTolerant(poll["totalVotes"]),
-                choices: choices
-            ))
-        }
-        return nil
-    }
-
     /// A post's picture, whole rather than YouTube's square crop
-    private static func pictureURL(_ value: Any?) -> String? {
-        InnerTubeDecode.thumbnailURLWithScheme(value).map(uncropped)
+    private static func pictureURL(_ row: JSONNode) -> String? {
+        row["image"]?.thumbnailURLWithScheme.map(uncropped)
     }
 
     /// Pictures come square-cropped ("…=s1130-c-fcrop64=1,…"); the same link without crop options is whole

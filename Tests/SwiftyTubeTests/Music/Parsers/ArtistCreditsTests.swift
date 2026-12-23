@@ -52,7 +52,7 @@ struct ArtistCreditsTests {
             run(" & "),
             run("Dark Divine", browseId: "UCvgu5VJWazm1jDevS18qDFg", pageType: artistPage)
         ]
-        #expect(ArtistCredits.parse(runs: runs) == [
+        #expect(ArtistCredits.parse(runs: runs.map { JSONNode.converted($0) }) == [
             ArtistCredit(name: "Thriller Records", browseId: "UCaR2hMhiQHeiBtLDCcdwwUA"),
             ArtistCredit(name: "Dark Divine", browseId: "UCvgu5VJWazm1jDevS18qDFg")
         ])
@@ -61,7 +61,7 @@ struct ArtistCreditsTests {
     @Test("single panel byline stays single")
     func singlePanelByline() {
         let runs = [run("Dark Divine", browseId: "UCvgu5VJWazm1jDevS18qDFg", pageType: artistPage, panelShaped: true)]
-        #expect(ArtistCredits.parse(runs: runs) == [
+        #expect(ArtistCredits.parse(runs: runs.map { JSONNode.converted($0) }) == [
             ArtistCredit(name: "Dark Divine", browseId: "UCvgu5VJWazm1jDevS18qDFg")
         ])
     }
@@ -69,7 +69,7 @@ struct ArtistCreditsTests {
     @Test("drops labels, separators, years and counts")
     func dropsJunk() {
         let runs = [run("Album"), run(" • "), run("&"), run("2024"), run("1.2M plays"), run(" • ")]
-        #expect(ArtistCredits.parse(runs: runs).isEmpty)
+        #expect(ArtistCredits.parse(runs: runs.map { JSONNode.converted($0) }).isEmpty)
     }
 
     @Test("skips album and playlist links")
@@ -78,7 +78,7 @@ struct ArtistCreditsTests {
             run("Some Album", browseId: "MPREb_abc123"),
             run("A Playlist", browseId: "VLxyz", pageType: "MUSIC_PAGE_TYPE_PLAYLIST")
         ]
-        #expect(ArtistCredits.parse(runs: runs).isEmpty)
+        #expect(ArtistCredits.parse(runs: runs.map { JSONNode.converted($0) }).isEmpty)
     }
 
     @Test("topic channels keep their id for direct navigation")
@@ -86,7 +86,7 @@ struct ArtistCreditsTests {
         // A channel page for the right person beats a name-search lottery
         // that can land on a different person (Gabe Curtis vs Gabe Fraher).
         let runs = [run("Dark Divine - Topic", browseId: "UCtopic", pageType: topicPage)]
-        #expect(ArtistCredits.parse(runs: runs) == [ArtistCredit(name: "Dark Divine", browseId: "UCtopic")])
+        #expect(ArtistCredits.parse(runs: runs.map { JSONNode.converted($0) }) == [ArtistCredit(name: "Dark Divine", browseId: "UCtopic")])
     }
 
     @Test("similar names never share ids")
@@ -96,7 +96,7 @@ struct ArtistCreditsTests {
             run(" • "),
             run("Gabe Fraher", browseId: "UCYvJKFkndPSKzw-o0bLpekQ", pageType: topicPage)
         ]
-        #expect(ArtistCredits.parse(runs: runs) == [
+        #expect(ArtistCredits.parse(runs: runs.map { JSONNode.converted($0) }) == [
             ArtistCredit(name: "Gabe Curtis", browseId: "UCRDeuDhZD8mZk42hL737pww"),
             ArtistCredit(name: "Gabe Fraher", browseId: "UCYvJKFkndPSKzw-o0bLpekQ")
         ])
@@ -105,13 +105,13 @@ struct ArtistCreditsTests {
     @Test("dedupes repeats, preferring the copy with an id")
     func dedupePrefersId() {
         let runs = [run("Dark Divine"), run(" • "), run("Dark Divine", browseId: "UCvg", pageType: artistPage)]
-        #expect(ArtistCredits.parse(runs: runs) == [ArtistCredit(name: "Dark Divine", browseId: "UCvg")])
+        #expect(ArtistCredits.parse(runs: runs.map { JSONNode.converted($0) }) == [ArtistCredit(name: "Dark Divine", browseId: "UCvg")])
     }
 
     @Test("keeps plain channel links with their id")
     func plainChannelLink() {
         let runs = [run("Some Channel", browseId: "UCplain")]
-        #expect(ArtistCredits.parse(runs: runs) == [ArtistCredit(name: "Some Channel", browseId: "UCplain")])
+        #expect(ArtistCredits.parse(runs: runs.map { JSONNode.converted($0) }) == [ArtistCredit(name: "Some Channel", browseId: "UCplain")])
     }
 
     @Test("cleanedName strips topic and years")
@@ -130,7 +130,7 @@ struct ArtistCreditsTests {
             run("Aria", browseId: "UCn1icliVp7N5EcLosJ-zJXg"),
             run(" • "), run("1:33:21"), run(" • "), run("3:21")
         ]
-        #expect(ArtistCredits.parse(runs: runs) == [
+        #expect(ArtistCredits.parse(runs: runs.map { JSONNode.converted($0) }) == [
             ArtistCredit(name: "Aria", browseId: "UCn1icliVp7N5EcLosJ-zJXg")
         ])
     }

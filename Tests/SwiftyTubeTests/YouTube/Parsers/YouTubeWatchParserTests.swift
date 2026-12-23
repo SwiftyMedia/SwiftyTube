@@ -10,14 +10,9 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 @Suite("YouTube watch parser")
 struct YouTubeWatchParserTests {
-    private let nextJSON = jsonObject(#"""
+    private let nextJSON = jsonNode(#"""
     {
       "contents": {
         "twoColumnWatchNextResults": {
@@ -108,7 +103,7 @@ struct YouTubeWatchParserTests {
 
     @Test("comments token comes from the section under the video, not the engagement panel")
     func commentsTokenPrefersResults() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         {
           "engagementPanels": [
             { "engagementPanelSectionListRenderer": {
@@ -145,7 +140,7 @@ struct YouTubeWatchParserTests {
 
     @Test("watch parses unsubscribed state")
     func unsubscribed() {
-        let json = jsonObject(#"""
+        let json = jsonNode(#"""
         { "subscribeButtonRenderer": { "subscribed": false } }
         """#)
         #expect(YouTubeWatchParser.isSubscribed(in: json) == false)
@@ -153,7 +148,7 @@ struct YouTubeWatchParserTests {
 
     @Test("transcript parses segment and cue shapes")
     func transcript() {
-        let body = jsonObject(#"""
+        let body = jsonNode(#"""
         { "actions": [
             { "seg1": { "transcriptSegmentRenderer": {
                 "startMs": "1000", "endMs": "3000",
@@ -174,7 +169,7 @@ struct YouTubeWatchParserTests {
 
     @Test("caption tracks parse from a player response body")
     func captionTracks() {
-        let body = jsonObject(#"""
+        let body = jsonNode(#"""
         { "captions": { "playerCaptionsTracklistRenderer": { "captionTracks": [
             { "baseUrl": "https://www.youtube.com/api/timedtext?v=x",
               "name": { "simpleText": "English" }, "languageCode": "en", "vssId": ".en" },
@@ -192,8 +187,8 @@ struct YouTubeWatchParserTests {
     }
 
     /// A watch page with the like button as YouTube sends it now.
-    private func likeButtonJSON(status: String, title: String, likedTitle: String) -> [String: Any] {
-        jsonObject(#"""
+    private func likeButtonJSON(status: String, title: String, likedTitle: String) -> JSONNode {
+        jsonNode(#"""
         {
           "contents": { "twoColumnWatchNextResults": { "results": { "results": { "contents": [
             { "videoPrimaryInfoRenderer": {
@@ -241,7 +236,7 @@ struct YouTubeWatchParserTests {
 
     @Test("comment count comes from the comments panel's header")
     func commentCount() {
-        let json = jsonObject("""
+        let json = jsonNode("""
         {"engagementPanels": [
           {"engagementPanelSectionListRenderer": {"panelIdentifier": "engagement-panel-structured-description"}},
           {"engagementPanelSectionListRenderer": {
@@ -251,6 +246,6 @@ struct YouTubeWatchParserTests {
         ]}
         """)
         #expect(YouTubeWatchParser.watch(in: json, videoId: "abc").commentCountText == "1.2K")
-        #expect(YouTubeWatchParser.commentCountText(in: [:]) == nil)
+        #expect(YouTubeWatchParser.commentCountText(in: .empty) == nil)
     }
 }

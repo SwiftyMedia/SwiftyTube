@@ -93,24 +93,22 @@ public struct YouTubeExplorePage: Sendable, Hashable {
 
 /// Topic pages mix the layouts of channels, Home and older pages
 public enum YouTubeExploreParser: Sendable {
-    private static let shelfKeys: Set<String> = [
-        "richShelfRenderer", "shelfRenderer", "horizontalCardListRenderer", "reelShelfRenderer"
-    ]
-
-    public static func page(in json: [String: Any]) -> YouTubeExplorePage {
+    public static func page(in page: JSONNode) -> YouTubeExplorePage {
         var shelves: [YouTubeExplorePage.Shelf] = []
-        YouTubeFeedParser.walk(json["contents"] ?? [:]) { renderer, key in
-            guard shelfKeys.contains(key), let shelf = shelf(from: renderer) else { return }
-            shelves.append(shelf)
+        page["contents"]?.forEach([
+            "richShelfRenderer", "shelfRenderer", "horizontalCardListRenderer", "reelShelfRenderer"
+        ]) { row, _ in
+            if let shelf = shelf(from: row) { shelves.append(shelf) }
+            return true
         }
-        let tabs = YouTubeFeeds.channelTabs(in: json).filter(holdsVideos)
-        let continuation = YouTubeFeedParser.continuation(in: json)
+        let tabs = YouTubeFeeds.channelTabs(in: page).filter(holdsVideos)
+        let continuation = YouTubeFeedParser.continuation(in: page)
         guard shelves.count < 2 else {
             if continuation != nil { SwiftyTubeLog.notice("An explore page has more shelves than its first part shows") }
             return YouTubeExplorePage(tabs: tabs.count > 1 ? tabs : [], shelves: shelves)
         }
         // A lone shelf may share the page with a loose grid
-        var list = contents(of: json)
+        var list = contents(of: page)
         list.title = shelves.first?.title
         list.more = shelves.first?.more
         return YouTubeExplorePage(tabs: tabs.count > 1 ? tabs : [], list: list, continuation: continuation)
@@ -122,64 +120,59 @@ public enum YouTubeExploreParser: Sendable {
     }
 
     /// Nil for shelves of posts, and for untitled wrappers around a plain list
-    private static func shelf(from renderer: [String: Any]) -> YouTubeExplorePage.Shelf? {
-        let source = InnerTubeDecode.dict(at: ["header", "richListHeaderRenderer"], in: renderer) ?? renderer
-        guard let title = InnerTubeDecode.runsTextTolerant(source["title"]), !title.isEmpty else { return nil }
-        var shelf = contents(of: renderer)
+    private static func shelf(from row: JSONNode) -> YouTubeExplorePage.Shelf? {
+        let source = row.at("header", "richListHeaderRenderer") ?? row
+        guard let title = source["title"]?.text, !title.isEmpty else { return nil }
+        var shelf = contents(of: row)
         guard !shelf.isEmpty else { return nil }
         shelf.title = title
-        let endpoint = InnerTubeDecode.dict(at: ["endpoint", "browseEndpoint"], in: source)
-        shelf.more = (endpoint?["browseId"] as? String).map {
-            YouTubeBrowseTarget(browseId: $0, params: endpoint?["params"] as? String)
-        }
+        shelf.more = browseTarget(source)
         return shelf
     }
 
-    private static func contents(of json: [String: Any]) -> YouTubeExplorePage.Shelf {
+    private static func browseTarget(_ row: JSONNode) -> YouTubeBrowseTarget? {
+        let endpoint = row.at("endpoint", "browseEndpoint")
+        return endpoint?["browseId"]?.string.map { YouTubeBrowseTarget(browseId: $0, params: endpoint?["params"]?.string) }
+    }
+
+    private static func contents(of node: JSONNode) -> YouTubeExplorePage.Shelf {
         YouTubeExplorePage.Shelf(
-            videos: videos(in: json),
-            playlists: YouTubeFeedParser.playlists(in: json),
-            channels: YouTubeFeedParser.channels(in: json),
-            games: games(in: json)
+            videos: videos(in: node),
+            playlists: YouTubeFeedParser.playlists(in: node),
+            channels: YouTubeFeedParser.channels(in: node),
+            games: games(in: node)
         )
     }
 
-    private static func videos(in json: [String: Any]) -> [YouTubeVideo] {
-        let keys = YouTubeFeedParser.videoKeys.union(YouTubeFeedParser.lockupKeys).union(["videoCardRenderer"])
-        return YouTubeFeedParser.collect(in: json, keys: keys) { renderer, key in
-            switch key {
-            case "lockupViewModel": YouTubeFeedParser.video(fromLockup: renderer)
-            case "shortsLockupViewModel": YouTubeFeedParser.video(fromShortsLockup: renderer)
-            case "videoCardRenderer": video(fromCard: renderer)
-            default: YouTubeFeedParser.video(from: renderer, rendererKey: key)
-            }
+    private static func videos(in node: JSONNode) -> [YouTubeVideo] {
+        let names = YouTubeFeedParser.videoNames
+        return YouTubeFeedParser.collect(in: node, names + ["videoCardRenderer"]) { row, name in
+            name == names.count ? video(fromCard: row) : YouTubeFeedParser.video(in: row, name: name)
         }
     }
 
     /// The Gaming page's cards name the channel and counts under keys of their own
-    private static func video(fromCard card: [String: Any]) -> YouTubeVideo? {
-        guard var video = YouTubeFeedParser.video(from: card, rendererKey: "videoCardRenderer") else { return nil }
-        let byline = YouTubeFeedParser.bylineInfo(["shortBylineText": card["bylineText"] ?? [:]])
+    private static func video(fromCard card: JSONNode) -> YouTubeVideo? {
+        guard var video = YouTubeFeedParser.video(from: card) else { return nil }
+        let byline = YouTubeFeedParser.byline(card["bylineText"])
         video.channelTitle = byline?.title
         video.channelId = byline?.channelId
         // "91M views · 2 months ago"
-        let parts = InnerTubeDecode.runsTextTolerant(card["metadataText"])?.components(separatedBy: " · ") ?? []
+        let parts = card["metadataText"]?.text?.components(separatedBy: " · ") ?? []
         video.viewCountText = parts.first
         video.shortViewCountText = parts.first
         video.publishedTimeText = parts.count > 1 ? parts[1] : nil
         return video
     }
 
-    private static func games(in json: [String: Any]) -> [YouTubeGame] {
-        YouTubeFeedParser.collect(in: json, keys: ["gameDetailsRenderer"]) { game, _ in
-            let endpoint = InnerTubeDecode.dict(at: ["endpoint", "browseEndpoint"], in: game)
-            guard let title = InnerTubeDecode.runsTextTolerant(game["title"]), !title.isEmpty,
-                  let browseId = endpoint?["browseId"] as? String else { return nil }
+    private static func games(in node: JSONNode) -> [YouTubeGame] {
+        YouTubeFeedParser.collect(in: node, ["gameDetailsRenderer"]) { game, _ in
+            guard let title = game["title"]?.text, !title.isEmpty, let target = browseTarget(game) else { return nil }
             return YouTubeGame(
                 title: title,
-                boxArtURL: InnerTubeDecode.thumbnailURLWithScheme(game["boxArt"]),
-                viewersText: InnerTubeDecode.runsTextTolerant(game["liveViewersText"]),
-                target: YouTubeBrowseTarget(browseId: browseId, params: endpoint?["params"] as? String)
+                boxArtURL: game["boxArt"]?.thumbnailURLWithScheme,
+                viewersText: game["liveViewersText"]?.text,
+                target: target
             )
         }
     }
@@ -192,11 +185,11 @@ extension YouTubeGame: YouTubeIdentifiable {
 public extension InnerTubeClient {
     /// One of YouTube's topic pages, or a shelf's full list. The pages answer signed out
     func explorePage(_ target: YouTubeBrowseTarget) async throws -> YouTubeExplorePage {
-        YouTubeExploreParser.page(in: try await browse(browseId: target.browseId, params: target.params))
+        YouTubeExploreParser.page(in: try await browseNode(browseId: target.browseId, params: target.params))
     }
 
     /// The next part of a page's `list`
     func moreOfExplorePage(continuation: String) async throws -> YouTubeExplorePage {
-        YouTubeExploreParser.page(in: try await browse(continuation: continuation))
+        YouTubeExploreParser.page(in: try await browseNode(continuation: continuation))
     }
 }

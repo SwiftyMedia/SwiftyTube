@@ -9,13 +9,13 @@ import Foundation
 
 /// Shared compact-count parsing and formatting.
 public enum CountFormat: Sendable {
+    private static let views = try? NSRegularExpression(pattern: #"^([\d,.]+)\s*([KMBT]?)\s*views?$"#, options: .caseInsensitive)
+
     /// Parses compact counts like "1.2M views", "500K", "12,345" into an integer; nil when it doesn't fit `Int64`
     public static func parseCompactCount(_ text: String) -> Int64? {
-        let pattern = "^([\\d,.]+)\\s*([KMBT]?)\\s*views?$"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         let range = NSRange(trimmed.startIndex..., in: trimmed)
-        guard let match = regex.firstMatch(in: trimmed, range: range),
+        guard let match = views?.firstMatch(in: trimmed, range: range),
               match.numberOfRanges == 3,
               let numRange = Range(match.range(at: 1), in: trimmed) else { return nil }
         let numStr = String(trimmed[numRange]).replacingOccurrences(of: ",", with: "")

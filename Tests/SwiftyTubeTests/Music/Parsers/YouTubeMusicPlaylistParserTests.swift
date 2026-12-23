@@ -37,6 +37,11 @@ private func row(_ videoId: String, length: String) -> [String: Any] {
 
 @Suite("YouTube Music playlist parser")
 struct YouTubeMusicPlaylistParserTests {
+    private func parsed(_ firstPage: [String: Any], rows: [[String: Any]] = []) -> YouTubeMusicPlaylistPage {
+        let songs = YouTubeMusicPlaylistParser.songs(inRows: rows.map { JSONNode.converted($0) })
+        return YouTubeMusicPlaylistParser.page(firstPage: .converted(firstPage), songs: songs)
+    }
+
     @Test("Responsive header and rows from every page")
     func responsiveHeader() {
         let firstPage = playlistPage(#"""
@@ -51,7 +56,7 @@ struct YouTubeMusicPlaylistParserTests {
         } }
         """#)
         let rows = [row("a", length: "3:00"), row("b", length: "2:30"), ["continuationItemRenderer": [String: Any]()]]
-        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: rows)
+        let page = parsed(firstPage, rows: rows)
         #expect(page.title == "Road Trip")
         #expect(page.descriptionText == "Songs for driving")
         #expect(page.authorName == "Curator")
@@ -80,7 +85,7 @@ struct YouTubeMusicPlaylistParserTests {
           } }
         } }] } }
         """#)
-        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: [])
+        let page = parsed(firstPage)
         #expect(page.title == "Mine")
         #expect(page.authorName == "Me")
         #expect(page.authorBrowseId == "UCme")
@@ -102,7 +107,7 @@ struct YouTubeMusicPlaylistParserTests {
           "secondSubtitle": { "runs": [{ "text": "1 hour" }] }
         } } }
         """#)
-        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: [row("c", length: "1:00")])
+        let page = parsed(firstPage, rows: [row("c", length: "1:00")])
         #expect(page.authorName == "Someone")
         #expect(page.authorBrowseId == "UCsomeone")
         #expect(page.songCount == 1)
@@ -116,13 +121,13 @@ struct YouTubeMusicPlaylistParserTests {
             { "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Big" }] }, "secondSubtitle": { "runs": [\#(runs)] } } }
             """#)
         }
-        let grouped = YouTubeMusicPlaylistParser.page(firstPage: header(#"{ "text": "1,234 songs" }, { "text": "7 minutes" }"#), rows: [])
+        let grouped = YouTubeMusicPlaylistParser.page(firstPage: .converted(header(#"{ "text": "1,234 songs" }, { "text": "7 minutes" }"#)))
         #expect(grouped.songCount == 1234)
         #expect(grouped.duration == 420)
 
-        let minutes = YouTubeMusicPlaylistParser.page(firstPage: header(#"{ "text": "9223372036854775807 minutes" }"#), rows: [])
+        let minutes = YouTubeMusicPlaylistParser.page(firstPage: .converted(header(#"{ "text": "9223372036854775807 minutes" }"#)))
         #expect(minutes.duration == 0)
-        let hours = YouTubeMusicPlaylistParser.page(firstPage: header(#"{ "text": "9223372036854775807 hours" }"#), rows: [])
+        let hours = YouTubeMusicPlaylistParser.page(firstPage: .converted(header(#"{ "text": "9223372036854775807 hours" }"#)))
         #expect(hours.duration == 0)
     }
 
@@ -135,14 +140,14 @@ struct YouTubeMusicPlaylistParserTests {
             ["musicResponsiveListItemRenderer": ["videoId": "x", "lengthSeconds": "9223372036854775807"]],
             ["musicResponsiveListItemRenderer": ["videoId": "y", "lengthSeconds": "1"]]
         ]
-        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: rows)
+        let page = parsed(firstPage, rows: rows)
         #expect(page.songs.count == 2)
         #expect(page.duration == 7200)
     }
 
     @Test("Page without a header keeps defaults")
     func noHeader() {
-        let page = YouTubeMusicPlaylistParser.page(firstPage: [:], rows: [])
+        let page = YouTubeMusicPlaylistParser.page(firstPage: .empty)
         #expect(page == YouTubeMusicPlaylistPage())
     }
 
@@ -155,7 +160,7 @@ struct YouTubeMusicPlaylistParserTests {
             ["musicResponsiveListItemRenderer": ["videoId": "x", "lengthSeconds": "60"]],
             ["musicResponsiveListItemRenderer": ["videoId": "y"]]
         ]
-        #expect(YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: rows).duration == 7200)
+        #expect(parsed(firstPage, rows: rows).duration == 7200)
     }
 
     @Test("Missing tracks keep the header length")
@@ -163,7 +168,7 @@ struct YouTubeMusicPlaylistParserTests {
         let firstPage = playlistPage(#"""
         { "musicResponsiveHeaderRenderer": { "secondSubtitle": { "runs": [{ "text": "3 songs" }, { "text": " • " }, { "text": "12 minutes" }] } } }
         """#)
-        let page = YouTubeMusicPlaylistParser.page(firstPage: firstPage, rows: [row("a", length: "3:00"), row("b", length: "4:00")])
+        let page = parsed(firstPage, rows: [row("a", length: "3:00"), row("b", length: "4:00")])
         #expect(page.duration == 720)
         #expect(page.songCount == 3)
     }
@@ -175,9 +180,9 @@ struct YouTubeMusicPlaylistParserTests {
         #expect(YouTubeMusicPlaylistParser.spokenLength("1,200 minutes") == 72000)
         #expect(YouTubeMusicPlaylistParser.spokenLength("2 hours, 5 minutes") == 7500)
         #expect(YouTubeMusicPlaylistParser.spokenLength("songs") == nil)
-        let page = YouTubeMusicPlaylistParser.page(firstPage: playlistPage(#"""
+        let page = YouTubeMusicPlaylistParser.page(firstPage: .converted(playlistPage(#"""
         { "musicResponsiveHeaderRenderer": { "secondSubtitle": { "runs": [{ "text": "40 songs" }, { "text": " • " }, { "text": "1 hr 23 mins" }] } } }
-        """#), rows: [])
+        """#)))
         #expect(page.duration == 4980)
     }
 }

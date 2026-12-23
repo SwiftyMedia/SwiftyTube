@@ -13,77 +13,62 @@ public enum LiveChatParser {
     /// Where the chat starts, from a `/next` response: live chat while the
     /// video is broadcasting, chat replay for finished streams and
     /// premieres. Nil when the video has no chat.
-    public static func source(inNext json: [String: Any]) -> LiveChatSource? {
+    public static func source(inNext page: JSONNode) -> LiveChatSource? {
         var source: LiveChatSource?
-        YouTubeFeedParser.walk(json) { renderer, key in
-            guard source == nil, key == "liveChatRenderer" else { return }
-            let continuations = renderer["continuations"] as? [[String: Any]] ?? []
-            guard let token = continuations.lazy.compactMap({ continuationAndTimeout(from: $0)?.token }).first
-            else { return }
-            source = LiveChatSource(continuation: token, isReplay: renderer["isReplay"] as? Bool ?? false)
+        page.forEach(["liveChatRenderer"]) { chat, _ in
+            source = next(in: chat).map {
+                LiveChatSource(continuation: $0.token, isReplay: chat["isReplay"]?.bool ?? false)
+            }
+            return source == nil
         }
         return source
     }
 
     /// Why a stream has no chat ("Chat is disabled for this live stream."),
     /// from a `/next` response.
-    public static func unavailableMessage(inNext json: [String: Any]) -> String? {
+    public static func unavailableMessage(inNext page: JSONNode) -> String? {
         var message: String?
-        YouTubeFeedParser.walk(json) { renderer, key in
-            guard message == nil, key == "conversationBarRenderer" else { return }
-            message = InnerTubeDecode.runsTextTolerant(InnerTubeDecode.value(
-                at: ["availabilityMessage", "messageRenderer", "text"], in: renderer
-            ))
+        page.forEach(["conversationBarRenderer"]) { bar, _ in
+            message = bar.at("availabilityMessage", "messageRenderer", "text")?.text
+            return message == nil
         }
         return message
     }
 
-    public static func page(in json: [String: Any]) -> LiveChatPage {
-        guard let chat = InnerTubeDecode.dict(
-            at: ["continuationContents", "liveChatContinuation"], in: json
-        ) else {
+    public static func page(in response: JSONNode) -> LiveChatPage {
+        guard let chat = response.at("continuationContents", "liveChatContinuation") else {
             // No chat object at all: the stream (and its chat) has ended.
             return LiveChatPage()
         }
-
-        let next = (chat["continuations"] as? [[String: Any]] ?? [])
-            .lazy.compactMap(continuationAndTimeout(from:)).first
-
+        let next = next(in: chat)
         var page = LiveChatPage(
-            actions: (chat["actions"] as? [[String: Any]] ?? []).compactMap(action(from:)),
+            actions: chat["actions"].elements.compactMap(action(from:)),
             continuation: next?.token,
             pollInterval: next?.timeout,
             viewOptions: viewOptions(in: chat)
         )
-        readActionPanel(chat["actionPanel"] as? [String: Any], into: &page)
+        if let panel = chat["actionPanel"] { readActionPanel(panel, into: &page) }
         return page
     }
 
-    public static func replayPage(in json: [String: Any]) -> LiveChatReplayPage {
-        guard let chat = InnerTubeDecode.dict(
-            at: ["continuationContents", "liveChatContinuation"], in: json
-        ) else {
-            return LiveChatReplayPage()
-        }
+    public static func replayPage(in response: JSONNode) -> LiveChatReplayPage {
+        guard let chat = response.at("continuationContents", "liveChatContinuation") else { return LiveChatReplayPage() }
 
         var page = LiveChatReplayPage(viewOptions: viewOptions(in: chat))
-        for wrapper in chat["continuations"] as? [[String: Any]] ?? [] {
-            if let token = InnerTubeDecode.string(at: ["liveChatReplayContinuationData", "continuation"], in: wrapper) {
+        for wrapper in chat["continuations"].elements {
+            if let token = wrapper.at("liveChatReplayContinuationData", "continuation")?.string {
                 page.continuation = token
-            } else if let token = InnerTubeDecode.string(at: ["playerSeekContinuationData", "continuation"], in: wrapper) {
+            } else if let token = wrapper.at("playerSeekContinuationData", "continuation")?.string {
                 page.seekContinuation = token
             }
         }
 
         // Each entry wraps the actions that happened at one point in the video.
-        for entry in chat["actions"] as? [[String: Any]] ?? [] {
-            guard let replay = entry["replayChatItemAction"] as? [String: Any],
-                  let offsetMs = InnerTubeDecode.intFromStringOrInt(replay["videoOffsetTimeMsec"]) else { continue }
-            let offset = TimeInterval(offsetMs) / 1000
-            for inner in replay["actions"] as? [[String: Any]] ?? [] {
-                if let action = action(from: inner) {
-                    page.items.append(LiveChatReplayItem(offset: offset, action: action))
-                }
+        for entry in chat["actions"].elements {
+            guard let replay = entry["replayChatItemAction"],
+                  let offset = replay["videoOffsetTimeMsec"]?.intOrText else { continue }
+            page.items += replay["actions"].elements.compactMap(action(from:)).map {
+                LiveChatReplayItem(offset: TimeInterval(offset) / 1000, action: $0)
             }
         }
         page.items.sort { $0.offset < $1.offset }
@@ -91,8 +76,8 @@ public enum LiveChatParser {
     }
 
     /// The message echoed back by `live_chat/send_message`, if any.
-    public static func sentMessage(in json: [String: Any]) -> LiveChatMessage? {
-        for entry in json["actions"] as? [[String: Any]] ?? [] {
+    public static func sentMessage(in response: JSONNode) -> LiveChatMessage? {
+        for entry in response["actions"].elements {
             if case .add(let message)? = action(from: entry) { return message }
         }
         return nil
@@ -100,158 +85,119 @@ public enum LiveChatParser {
 
     // MARK: - Actions
 
-    static func action(from entry: [String: Any]) -> LiveChatAction? {
-        if let add = entry["addChatItemAction"] as? [String: Any],
-           let item = add["item"] as? [String: Any] {
+    static func action(from entry: JSONNode) -> LiveChatAction? {
+        if let item = entry.at("addChatItemAction", "item") {
             return message(from: item).map(LiveChatAction.add)
         }
-        if let replace = entry["replaceChatItemAction"] as? [String: Any],
-           let target = replace["targetItemId"] as? String,
-           let item = replace["replacementItem"] as? [String: Any],
-           let message = message(from: item) {
+        if let replace = entry["replaceChatItemAction"], let target = replace["targetItemId"]?.string,
+           let message = replace["replacementItem"].flatMap(message(from:)) {
             return .replace(id: target, with: message)
         }
-        if let remove = entry["removeChatItemAction"] as? [String: Any],
-           let target = remove["targetItemId"] as? String {
+        if let target = entry.at("removeChatItemAction", "targetItemId")?.string {
             return .remove(id: target)
         }
-        if let deleted = entry["markChatItemAsDeletedAction"] as? [String: Any],
-           let target = deleted["targetItemId"] as? String {
-            return .markDeleted(id: target, text: InnerTubeDecode.runsTextTolerant(deleted["deletedStateMessage"]))
+        if let deleted = entry["markChatItemAsDeletedAction"], let target = deleted["targetItemId"]?.string {
+            return .markDeleted(id: target, text: deleted["deletedStateMessage"]?.text)
         }
-        if let deleted = entry["markChatItemsByAuthorAsDeletedAction"] as? [String: Any],
-           let channelId = deleted["externalChannelId"] as? String {
-            return .markAuthorDeleted(
-                channelId: channelId,
-                text: InnerTubeDecode.runsTextTolerant(deleted["deletedStateMessage"])
-            )
+        if let deleted = entry["markChatItemsByAuthorAsDeletedAction"], let channelId = deleted["externalChannelId"]?.string {
+            return .markAuthorDeleted(channelId: channelId, text: deleted["deletedStateMessage"]?.text)
         }
         return nil
     }
 
     // MARK: - Messages
 
-    static func message(from item: [String: Any]) -> LiveChatMessage? {
-        if let renderer = item["liveChatTextMessageRenderer"] as? [String: Any] {
-            return base(renderer, kind: .text)
+    static func message(from item: JSONNode) -> LiveChatMessage? {
+        if let row = item["liveChatTextMessageRenderer"] {
+            return base(row, kind: .text)
         }
-        if let renderer = item["liveChatPaidMessageRenderer"] as? [String: Any] {
-            return base(renderer, kind: .superChat(
-                amount: InnerTubeDecode.runsTextTolerant(renderer["purchaseAmountText"]) ?? "",
-                headerColor: color(renderer["headerBackgroundColor"]),
-                bodyColor: color(renderer["bodyBackgroundColor"])
+        if let row = item["liveChatPaidMessageRenderer"] {
+            return base(row, kind: .superChat(
+                amount: row["purchaseAmountText"]?.text ?? "",
+                headerColor: color(row["headerBackgroundColor"]),
+                bodyColor: color(row["bodyBackgroundColor"])
             ))
         }
-        if let renderer = item["liveChatPaidStickerRenderer"] as? [String: Any] {
-            let sticker = (renderer["sticker"] as? [String: Any])
-                .flatMap { InnerTubeDecode.thumbnailURLTolerant($0) }
-                .map(absoluteURL)
-            return base(renderer, kind: .superSticker(
-                amount: InnerTubeDecode.runsTextTolerant(renderer["purchaseAmountText"]) ?? "",
-                stickerURL: sticker,
-                backgroundColor: color(renderer["backgroundColor"])
+        if let row = item["liveChatPaidStickerRenderer"] {
+            return base(row, kind: .superSticker(
+                amount: row["purchaseAmountText"]?.text ?? "",
+                stickerURL: row["sticker"]?.thumbnailURLWithScheme,
+                backgroundColor: color(row["backgroundColor"])
             ))
         }
-        if let renderer = item["liveChatMembershipItemRenderer"] as? [String: Any] {
+        if let row = item["liveChatMembershipItemRenderer"] {
             // Milestones put "Member for 6 months" in the primary text and
             // the chat message in `message`; new members only have a subtext.
-            let header = InnerTubeDecode.runsTextTolerant(renderer["headerPrimaryText"])
-                ?? InnerTubeDecode.runsTextTolerant(renderer["headerSubtext"])
-            return base(renderer, kind: .membership(header: header))
+            return base(row, kind: .membership(header: row["headerPrimaryText"]?.text ?? row["headerSubtext"]?.text))
         }
-        if let renderer = item["liveChatSponsorshipsGiftPurchaseAnnouncementRenderer"] as? [String: Any] {
-            let header = InnerTubeDecode.dict(at: ["header", "liveChatSponsorshipsHeaderRenderer"], in: renderer) ?? [:]
-            guard var message = base(header, kind: .membershipGift(
-                header: InnerTubeDecode.runsTextTolerant(header["primaryText"])
-            ), id: renderer["id"] as? String) else { return nil }
-            if let channelId = renderer["authorExternalChannelId"] as? String {
-                message.authorChannelId = channelId
-            }
-            if let time = timestamp(renderer["timestampUsec"]) {
-                message.timestamp = time
-            }
+        if let row = item["liveChatSponsorshipsGiftPurchaseAnnouncementRenderer"] {
+            let header = row.at("header", "liveChatSponsorshipsHeaderRenderer") ?? .empty
+            let kind = LiveChatMessage.Kind.membershipGift(header: header["primaryText"]?.text)
+            guard var message = base(header, kind: kind, id: row["id"]?.string) else { return nil }
+            message.authorChannelId = row["authorExternalChannelId"]?.string ?? message.authorChannelId
+            message.timestamp = timestamp(row["timestampUsec"]) ?? message.timestamp
             return message
         }
-        if let renderer = item["liveChatSponsorshipsGiftRedemptionAnnouncementRenderer"] as? [String: Any] {
-            return base(renderer, kind: .membershipGift(header: nil))
+        if let row = item["liveChatSponsorshipsGiftRedemptionAnnouncementRenderer"] {
+            return base(row, kind: .membershipGift(header: nil))
         }
-        if let renderer = item["liveChatViewerEngagementMessageRenderer"] as? [String: Any] {
-            return base(renderer, kind: .system)
+        if let row = item["liveChatViewerEngagementMessageRenderer"] {
+            return base(row, kind: .system)
         }
-        if let renderer = item["liveChatModeChangeMessageRenderer"] as? [String: Any] {
-            guard let id = renderer["id"] as? String else { return nil }
-            let title = InnerTubeDecode.runsTextTolerant(renderer["text"]) ?? ""
-            let detail = InnerTubeDecode.runsTextTolerant(renderer["subtext"]) ?? ""
-            let text = [title, detail].filter { !$0.isEmpty }.joined(separator: " · ")
-            return LiveChatMessage(id: id, kind: .system, runs: [.text(text)], timestamp: timestamp(renderer["timestampUsec"]))
+        if let row = item["liveChatModeChangeMessageRenderer"] {
+            guard let id = row["id"]?.string else { return nil }
+            let text = [row["text"]?.text ?? "", row["subtext"]?.text ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            return LiveChatMessage(id: id, kind: .system, runs: [.text(text)], timestamp: timestamp(row["timestampUsec"]))
         }
         // Placeholders, tickers and banners aren't messages.
         return nil
     }
 
-    private static func base(
-        _ renderer: [String: Any],
-        kind: LiveChatMessage.Kind,
-        id overrideId: String? = nil
-    ) -> LiveChatMessage? {
-        guard let id = overrideId ?? renderer["id"] as? String else { return nil }
+    private static func base(_ row: JSONNode, kind: LiveChatMessage.Kind, id overrideId: String? = nil) -> LiveChatMessage? {
+        guard let id = overrideId ?? row["id"]?.string else { return nil }
         return LiveChatMessage(
             id: id,
             kind: kind,
-            authorName: InnerTubeDecode.runsTextTolerant(renderer["authorName"]) ?? "",
-            authorChannelId: renderer["authorExternalChannelId"] as? String,
-            authorPhotoURL: (renderer["authorPhoto"] as? [String: Any])
-                .flatMap { InnerTubeDecode.thumbnailURLTolerant($0) },
-            badges: badges(renderer["authorBadges"]),
-            runs: runs(renderer["message"]),
-            timestamp: timestamp(renderer["timestampUsec"])
+            authorName: row["authorName"]?.text ?? "",
+            authorChannelId: row["authorExternalChannelId"]?.string,
+            authorPhotoURL: row["authorPhoto"]?.thumbnailURL,
+            badges: badges(row["authorBadges"]),
+            runs: runs(row["message"]),
+            timestamp: timestamp(row["timestampUsec"])
         )
     }
 
-    static func runs(_ message: Any?) -> [LiveChatRun] {
-        guard let message = message as? [String: Any] else { return [] }
-        if let simple = message["simpleText"] as? String { return [.text(simple)] }
-        return (message["runs"] as? [[String: Any]] ?? []).compactMap { run in
-            if let emoji = run["emoji"] as? [String: Any] {
-                let id = emoji["emojiId"] as? String ?? ""
-                let shortcut = (emoji["shortcuts"] as? [String])?.first
+    static func runs(_ message: JSONNode?) -> [LiveChatRun] {
+        if let simple = message?["simpleText"]?.string { return [.text(simple)] }
+        return (message?["runs"]).elements.compactMap { run in
+            if let emoji = run["emoji"] {
+                let id = emoji["emojiId"]?.string ?? ""
+                let shortcut = emoji["shortcuts"].elements.first?.string
                 // Standard emoji use the character itself as their id.
-                guard emoji["isCustomEmoji"] as? Bool == true else {
-                    return .text(id.isEmpty ? (shortcut ?? "") : id)
-                }
-                let image = (emoji["image"] as? [String: Any])
-                    .flatMap { InnerTubeDecode.thumbnailURLTolerant($0) }
-                    .map(absoluteURL)
-                return .emoji(id: id, shortcut: shortcut, imageURL: image)
+                guard emoji["isCustomEmoji"]?.bool == true else { return .text(id.isEmpty ? shortcut ?? "" : id) }
+                return .emoji(id: id, shortcut: shortcut, imageURL: emoji["image"]?.thumbnailURLWithScheme)
             }
-            guard let text = run["text"] as? String else { return nil }
-            if let url = InnerTubeDecode.string(
-                at: ["navigationEndpoint", "urlEndpoint", "url"], in: run
-            ) {
+            guard let text = run["text"]?.string else { return nil }
+            if let url = run.at("navigationEndpoint", "urlEndpoint", "url")?.string {
                 return .link(text: text, url: YouTubeWatchParser.unwrapRedirect(url))
             }
             return .text(text)
         }
     }
 
-    static func badges(_ value: Any?) -> [LiveChatBadge] {
-        (value as? [[String: Any]] ?? []).compactMap { entry in
-            guard let badge = entry["liveChatAuthorBadgeRenderer"] as? [String: Any] else { return nil }
-            let tooltip = badge["tooltip"] as? String
-            if let custom = badge["customThumbnail"] as? [String: Any] {
+    static func badges(_ list: JSONNode?) -> [LiveChatBadge] {
+        list.elements.compactMap { entry in
+            guard let badge = entry["liveChatAuthorBadgeRenderer"] else { return nil }
+            let tooltip = badge["tooltip"]?.string
+            if let custom = badge["customThumbnail"] {
                 // Only member badges use channel artwork.
-                return LiveChatBadge(
-                    kind: .member,
-                    tooltip: tooltip,
-                    imageURL: InnerTubeDecode.thumbnailURLTolerant(custom).map(absoluteURL)
-                )
+                return LiveChatBadge(kind: .member, tooltip: tooltip, imageURL: custom.thumbnailURLWithScheme)
             }
-            let kind: LiveChatBadge.Kind
-            switch InnerTubeDecode.string(at: ["icon", "iconType"], in: badge) {
-            case "OWNER": kind = .owner
-            case "MODERATOR": kind = .moderator
-            case "VERIFIED", "CHECK_CIRCLE_THICK": kind = .verified
-            default: kind = .other
+            let kind: LiveChatBadge.Kind = switch badge.at("icon", "iconType")?.string {
+            case "OWNER": .owner
+            case "MODERATOR": .moderator
+            case "VERIFIED", "CHECK_CIRCLE_THICK": .verified
+            default: .other
             }
             return LiveChatBadge(kind: kind, tooltip: tooltip)
         }
@@ -259,78 +205,59 @@ public enum LiveChatParser {
 
     // MARK: - Page chrome
 
-    private static func viewOptions(in chat: [String: Any]) -> [LiveChatViewOption] {
-        let items = InnerTubeDecode.array(at: [
-            "header", "liveChatHeaderRenderer", "viewSelector", "sortFilterSubMenuRenderer", "subMenuItems"
-        ], in: chat) ?? []
-        return items.compactMap { item in
-            guard let title = item["title"] as? String,
-                  let continuation = (item["continuation"] as? [String: Any])
-                    .flatMap(continuationAndTimeout(from:))?.token else { return nil }
-            return LiveChatViewOption(
-                title: title,
-                continuation: continuation,
-                isSelected: item["selected"] as? Bool ?? false
-            )
-        }
+    private static func viewOptions(in chat: JSONNode) -> [LiveChatViewOption] {
+        chat.at("header", "liveChatHeaderRenderer", "viewSelector", "sortFilterSubMenuRenderer", "subMenuItems")
+            .elements.compactMap { item in
+                guard let title = item["title"]?.string,
+                      let token = item["continuation"].flatMap(continuationAndTimeout(from:))?.token else { return nil }
+                return LiveChatViewOption(title: title, continuation: token, isSelected: item["selected"]?.bool ?? false)
+            }
     }
 
-    private static func readActionPanel(_ panel: [String: Any]?, into page: inout LiveChatPage) {
-        guard let panel else { return }
-        if let input = panel["liveChatMessageInputRenderer"] as? [String: Any] {
-            if let params = InnerTubeDecode.string(at: [
+    private static func readActionPanel(_ panel: JSONNode, into page: inout LiveChatPage) {
+        if let input = panel["liveChatMessageInputRenderer"] {
+            if let params = input.at(
                 "sendButton", "buttonRenderer", "serviceEndpoint", "sendLiveChatMessageEndpoint", "params"
-            ], in: input) {
-                let placeholder = InnerTubeDecode.runsTextTolerant(InnerTubeDecode.value(
-                    at: ["inputField", "liveChatTextInputFieldRenderer", "placeholder"], in: input
-                ))
-                page.input = LiveChatInput(sendParams: params, placeholder: placeholder)
+            )?.string {
+                page.input = LiveChatInput(
+                    sendParams: params,
+                    placeholder: input.at("inputField", "liveChatTextInputFieldRenderer", "placeholder")?.text
+                )
             }
             // Slow mode or members-only can still show a notice here.
-            if let restricted = input["liveChatRestrictedParticipationRenderer"] as? [String: Any] {
-                page.restrictionMessage = InnerTubeDecode.runsTextTolerant(restricted["message"])
-            }
-            return
-        }
-        if let restricted = panel["liveChatRestrictedParticipationRenderer"] as? [String: Any] {
-            page.restrictionMessage = InnerTubeDecode.runsTextTolerant(restricted["message"])
-            return
-        }
-        if let message = panel["messageRenderer"] as? [String: Any] {
-            let button = InnerTubeDecode.dict(at: ["button", "buttonRenderer"], in: message)
-            page.requiresSignIn = InnerTubeDecode.value(at: ["navigationEndpoint", "signInEndpoint"], in: button ?? [:]) != nil
-            page.restrictionMessage = InnerTubeDecode.runsTextTolerant(message["text"])
-                ?? InnerTubeDecode.runsTextTolerant(button?["text"])
+            page.restrictionMessage = input.at("liveChatRestrictedParticipationRenderer", "message")?.text
+        } else if let restricted = panel["liveChatRestrictedParticipationRenderer"] {
+            page.restrictionMessage = restricted["message"]?.text
+        } else if let message = panel["messageRenderer"] {
+            let button = message.at("button", "buttonRenderer")
+            page.requiresSignIn = button?.at("navigationEndpoint", "signInEndpoint") != nil
+            page.restrictionMessage = message["text"]?.text ?? button?["text"]?.text
         }
     }
 
     // MARK: - Small decoders
 
+    private static func next(in chat: JSONNode) -> (token: String, timeout: TimeInterval?)? {
+        chat["continuations"].elements.compactMap(continuationAndTimeout(from:)).first
+    }
+
     /// Token and suggested wait from any of YouTube's continuation wrappers.
-    static func continuationAndTimeout(from wrapper: [String: Any]) -> (token: String, timeout: TimeInterval?)? {
-        for key in [
-            "invalidationContinuationData", "timedContinuationData",
-            "reloadContinuationData", "liveChatReplayContinuationData"
+    static func continuationAndTimeout(from wrapper: JSONNode) -> (token: String, timeout: TimeInterval?)? {
+        for data in [
+            wrapper["invalidationContinuationData"], wrapper["timedContinuationData"],
+            wrapper["reloadContinuationData"], wrapper["liveChatReplayContinuationData"]
         ] {
-            guard let data = wrapper[key] as? [String: Any],
-                  let token = data["continuation"] as? String else { continue }
-            let timeout = InnerTubeDecode.intFromStringOrInt(data["timeoutMs"]).map { TimeInterval($0) / 1000 }
-            return (token, timeout)
+            guard let token = data?["continuation"]?.string else { continue }
+            return (token, data?["timeoutMs"]?.intOrText.map { TimeInterval($0) / 1000 })
         }
         return nil
     }
 
-    private static func timestamp(_ value: Any?) -> Date? {
-        guard let usec = (value as? String).flatMap(Double.init) else { return nil }
-        return Date(timeIntervalSince1970: usec / 1_000_000)
+    private static func timestamp(_ value: JSONNode?) -> Date? {
+        value?.string.flatMap(Double.init).map { Date(timeIntervalSince1970: $0 / 1_000_000) }
     }
 
-    private static func color(_ value: Any?) -> UInt32? {
-        guard let number = InnerTubeDecode.intFromStringOrInt(value) else { return nil }
-        return UInt32(truncatingIfNeeded: number)
-    }
-
-    private static func absoluteURL(_ url: String) -> String {
-        url.hasPrefix("//") ? "https:" + url : url
+    private static func color(_ value: JSONNode?) -> UInt32? {
+        value?.intOrText.map { UInt32(truncatingIfNeeded: $0) }
     }
 }

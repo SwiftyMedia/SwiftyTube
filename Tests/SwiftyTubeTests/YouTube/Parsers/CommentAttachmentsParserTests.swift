@@ -10,15 +10,10 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 @Suite("Comment timestamps and GIFs")
 struct CommentAttachmentsParserTests {
     /// Shaped like YouTube's response for a comment that's a timestamp and a GIF
-    private let gifJSON = jsonObject(#"""
+    private let gifJSON = jsonNode(#"""
     {
       "onResponseReceivedEndpoints": [
         { "reloadContinuationItemsCommand": { "continuationItems": [
@@ -91,14 +86,14 @@ struct CommentAttachmentsParserTests {
 
     @Test("Comments without a surface entity have no image")
     func noAttachment() throws {
-        var json = gifJSON
+        var json = try #require(gifJSON.dictionary)
         var updates = try #require(json["frameworkUpdates"] as? [String: Any])
         var batch = try #require(updates["entityBatchUpdate"] as? [String: Any])
         let mutations = try #require(batch["mutations"] as? [[String: Any]])
         batch["mutations"] = mutations.filter { ($0["payload"] as? [String: Any])?["commentSurfaceEntityPayload"] == nil }
         updates["entityBatchUpdate"] = batch
         json["frameworkUpdates"] = updates
-        let comment = try #require(CommentsParser.parseCommentsPage(json).items.first)
+        let comment = try #require(CommentsParser.parseCommentsPage(.converted(json)).items.first)
         #expect(comment.image == nil)
     }
 }

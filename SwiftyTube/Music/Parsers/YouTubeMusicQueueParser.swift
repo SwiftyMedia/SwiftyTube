@@ -29,53 +29,40 @@ public struct YouTubeMusicQueue: Sendable, Hashable {
 /// partitions shelves by title and normalizes `playlistPanelVideoRenderer`
 /// rows sitting outside shelves.
 public enum YouTubeMusicQueueParser: Sendable {
-    public static func queue(in json: [String: Any]) -> YouTubeMusicQueue {
+    public static func queue(in page: JSONNode) -> YouTubeMusicQueue {
         var items: [ParsedSong] = []
         var autoplay: [ParsedSong] = []
-        for shelf in YouTubeMusicShelfParser.songShelves(in: json) {
+        for shelf in YouTubeMusicShelfParser.songShelves(in: page) {
             if shelf.title?.lowercased().contains("autoplay") == true {
-                autoplay.append(contentsOf: shelf.songs)
+                autoplay += shelf.songs
             } else {
-                items.append(contentsOf: shelf.songs)
+                items += shelf.songs
             }
         }
-        // Panel-shaped rows that sit outside shelves (older response shape).
+        // Older responses keep the rows outside any shelf
         if items.isEmpty {
-            YouTubeFeedParser.walk(json) { renderer, key in
-                guard key == "playlistPanelVideoRenderer",
-                      let song = panelSong(renderer) else { return }
-                items.append(song)
+            page.forEach(["playlistPanelVideoRenderer"]) { row, _ in
+                if let song = panelSong(row) { items.append(song) }
+                return true
             }
         }
-        return YouTubeMusicQueue(
-            items: items,
-            autoplay: autoplay,
-            continuation: InnerTubeDecode.continuationToken(in: json)
-        )
+        return YouTubeMusicQueue(items: items, autoplay: autoplay, continuation: page.nextContinuation)
     }
 
-    /// `playlistPanelVideoRenderer` → `ParsedSong`. Shared with the shelf
-    /// parser for queue-shaped rows.
-    static func panelSong(_ renderer: [String: Any]) -> ParsedSong? {
-        guard let videoId = renderer["videoId"] as? String, !videoId.isEmpty else { return nil }
-        let title = InnerTubeJSON.runsText(renderer["title"] as? [String: Any]) ?? "Unknown"
-        let byline = InnerTubeJSON.runsText(renderer["longBylineText"] as? [String: Any])
-            ?? InnerTubeJSON.runsText(renderer["shortBylineText"] as? [String: Any])
-        let length = InnerTubeJSON.runsText(renderer["lengthText"] as? [String: Any])
-            ?? InnerTubeJSON.runsText(renderer["lengthSeconds"] as? [String: Any])
-        let thumbnail = renderer["thumbnail"] as? [String: Any]
-        let thumbs = (thumbnail?["thumbnails"] as? [[String: Any]])
-            ?? ((thumbnail?["musicThumbnailRenderer"] as? [String: Any])?["thumbnail"]
-                as? [String: Any])?["thumbnails"] as? [[String: Any]]
+    /// A queue row (`playlistPanelVideoRenderer`); nil without a video id
+    static func panelSong(_ row: JSONNode) -> ParsedSong? {
+        guard let videoId = row["videoId"]?.string, !videoId.isEmpty else { return nil }
+        let byline = row["longBylineText"]?.text ?? row["shortBylineText"]?.text
+        let length = row["lengthText"]?.text ?? row["lengthSeconds"]?.text
         return ParsedSong(
             videoId: videoId,
-            title: title,
+            title: row["title"]?.text ?? "Unknown",
             artists: byline.map { [$0] } ?? [],
             artistIds: [],
             album: nil,
             albumId: nil,
             duration: length.flatMap { DurationFormat.parseClock($0) ?? Int($0) } ?? 0,
-            thumbnailUrl: InnerTubeJSON.lastThumbnailURL(thumbs),
+            thumbnailUrl: row.thumbnailURL,
             isLiked: false,
             libraryAddToken: nil,
             libraryRemoveToken: nil

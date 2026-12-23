@@ -17,7 +17,7 @@ struct YouTubeParserLiveTests {
     @Test("Search parses video lockups")
     func search() async throws {
         let client = InnerTubeClient(config: .youtube)
-        let json = try await client.search(query: "lofi hip hop")
+        let json = try await client.searchNode(query: "lofi hip hop")
         let results = YouTubeFeedParser.searchResults(in: json)
         #expect(!results.videos.isEmpty)
         #expect(results.videos.allSatisfy { !$0.videoId.isEmpty })
@@ -28,7 +28,7 @@ struct YouTubeParserLiveTests {
     func watch() async throws {
         let client = InnerTubeClient(config: .youtube)
         let videoId = "8aGhZQkoFbQ"
-        let json = try await client.next(videoId: videoId)
+        let json = try await client.nextNode(videoId: videoId)
         let watch = YouTubeWatchParser.watch(in: json, videoId: videoId)
         #expect(!watch.related.isEmpty)
         #expect(watch.video?.title.isEmpty == false)
@@ -39,11 +39,11 @@ struct YouTubeParserLiveTests {
     func channelVideos() async throws {
         let client = InnerTubeClient(config: .youtube)
         let channelId = "UCuAXFkgsw1L7xaCfnd5JJOw"
-        let home = try await client.browse(browseId: channelId)
+        let home = try await client.browseNode(browseId: channelId)
         #expect(YouTubeChannelParser.channelPage(in: home).channel != nil)
         let videosTab = YouTubeFeeds.channelTabs(in: home)
             .first { $0.title.localizedCaseInsensitiveContains("Video") }
-        let json = try await client.browse(browseId: channelId, params: videosTab?.params)
+        let json = try await client.browseNode(browseId: channelId, params: videosTab?.params)
         #expect(!YouTubeFeedParser.videos(in: json).isEmpty)
     }
 

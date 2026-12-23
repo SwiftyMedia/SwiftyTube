@@ -38,7 +38,7 @@ struct YouTubeMusicParsersTests {
                 ]
             ]
         ]
-        let result = YouTubeMusicSearchParser.suggestions(in: json)
+        let result = YouTubeMusicSearchParser.suggestions(in: .converted(json))
         #expect(result.count == 2)
         #expect(result[0].text == "daft punk")
         #expect(result[0].query == "daft punk")
@@ -87,7 +87,7 @@ struct YouTubeMusicParsersTests {
         let parsed = try #require(
             JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
         )
-        let queue = YouTubeMusicQueueParser.queue(in: parsed)
+        let queue = YouTubeMusicQueueParser.queue(in: .converted(parsed))
         #expect(queue.items.map(\.videoId) == ["vid1", "vid2"])
         #expect(queue.items[0].title == "Song One")
         #expect(queue.items[0].artists == ["Artist A"])
@@ -124,12 +124,12 @@ struct YouTubeMusicParsersTests {
         let parsed = try #require(
             JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
         )
-        let shelves = YouTubeMusicShelfParser.songShelves(in: parsed)
+        let shelves = YouTubeMusicShelfParser.songShelves(in: .converted(parsed))
         #expect(shelves.count == 1)
         #expect(shelves[0].title == "Songs")
         #expect(shelves[0].songs.map(\.videoId) == ["s1"])
         // Albums shelf rows aren't songs — filtered out.
-        #expect(YouTubeMusicShelfParser.songs(in: parsed).count == 1)
+        #expect(YouTubeMusicShelfParser.songs(in: .converted(parsed)).count == 1)
     }
 }
 

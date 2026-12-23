@@ -10,15 +10,10 @@ import Testing
 
 @testable import SwiftyTube
 
-private func jsonObject(_ json: String) -> [String: Any] {
-    // swiftlint:disable:next force_try force_cast
-    try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-}
-
 @Suite("Comment replies")
 struct CommentReplyParserTests {
     /// A signed-in comments page: the reply button carries `createReplyParams`
-    private let page = jsonObject(#"""
+    private let page = jsonNode(#"""
     {
       "onResponseReceivedEndpoints": [
         { "reloadContinuationItemsCommand": { "continuationItems": [
@@ -54,12 +49,12 @@ struct CommentReplyParserTests {
 
     @Test("Signed out there's nothing to reply with")
     func signedOut() {
-        #expect(CommentsParser.replyParams(in: ["frameworkUpdates": [:]]).isEmpty)
+        #expect(CommentsParser.replyParams(in: .converted(["frameworkUpdates": [:]])).isEmpty)
     }
 
     @Test("The posted reply comes back ready to show")
     func createdReply() {
-        let response = jsonObject(#"""
+        let response = jsonNode(#"""
         {
           "actions": [ { "createCommentReplyAction": { "contents": {
               "commentViewModel": { "commentId": "UgzA.reply1" }

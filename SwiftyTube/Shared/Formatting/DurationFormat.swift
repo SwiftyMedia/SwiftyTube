@@ -9,14 +9,17 @@ import Foundation
 
 /// Duration parsing and formatting shared by parsers and apps.
 public enum DurationFormat: Sendable {
+    private static let clock = try? NSRegularExpression(pattern: #"^(\d{1,3})[:.,](\d{2})(?:[:.,](\d{2}))?$"#)
+    /// "<number> <unit>" pairs; units cover hr/hour/h, min/m, sec/s
+    private static let spoken = try? NSRegularExpression(
+        pattern: #"([0-9]+)\s*(hours?|hrs?|\bh\b|minutes?|mins?|\bm\b|seconds?|secs?|\bs\b)"#
+    )
+
     /// Parses "m:ss" / "h:mm:ss" clock strings ("." and "," tolerated as
     /// separators); nil when unparseable. Anchored to the full string so
     /// counts ("1,234") and years can never read as durations.
     public static func parseClock(_ text: String) -> Int? {
-        let pattern = #"^(\d{1,3})[:.,](\d{2})(?:[:.,](\d{2}))?$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
-        else { return nil }
+        guard let match = clock?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         func group(_ i: Int) -> Int {
             guard let range = Range(match.range(at: i), in: text) else { return 0 }
             return Int(text[range]) ?? 0
@@ -47,11 +50,8 @@ public enum DurationFormat: Sendable {
         let lower = text.lowercased()
         var total = 0
         var found = false
-        // Matches "<number> <unit>" pairs; units cover hr/hour/h, min/m, sec/s.
-        let pattern = "([0-9]+)\\s*(hours?|hrs?|\\bh\\b|minutes?|mins?|\\bm\\b|seconds?|secs?|\\bs\\b)"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(lower.startIndex..., in: lower)
-        for match in regex.matches(in: lower, range: range) {
+        for match in spoken?.matches(in: lower, range: range) ?? [] {
             guard let numRange = Range(match.range(at: 1), in: lower),
                   let unitRange = Range(match.range(at: 2), in: lower) else { continue }
             // Only overflow stops ASCII digits from parsing
@@ -74,86 +74,30 @@ public enum DurationFormat: Sendable {
         return s == 0 ? "\(m)m" : "\(m)m \(s)s"
     }
 
-    /// Duration seconds from any known renderer shape. Checks fixed columns,
-    /// `lengthSeconds`, `lengthText`, thumbnail badges, subtitle runs and
-    /// flex-column subtitles, in that order; 0 when unparseable.
-    public static func parseRendererDuration(_ renderer: [String: Any]) -> Int {
-        // 1. fixedColumns[0] — primary source for MusicResponsiveListItemRenderer
-        if let fixedColumns = renderer["fixedColumns"] as? [[String: Any]] {
-            for col in fixedColumns {
-                if let fixed = col["musicResponsiveListItemFixedColumnRenderer"] as? [String: Any],
-                   let textDict = fixed["text"] as? [String: Any],
-                   let runs = textDict["runs"] as? [[String: Any]],
-                   let first = runs.first,
-                   let text = first["text"] as? String,
-                   let parsed = parseClock(text) {
-                    return parsed
-                }
-            }
+    /// Seconds from any row or card, whichever place has them first; 0 when none does
+    public static func parseRendererDuration(_ row: JSONNode) -> Int {
+        // List rows keep the length in its own column
+        for column in row["fixedColumns"].elements {
+            if let seconds = firstRunClock(column.at("musicResponsiveListItemFixedColumnRenderer", "text")) { return seconds }
         }
-
-        // 2. lengthSeconds — raw seconds from player response; negative or oversized values skipped
-        if let lengthSeconds = renderer["lengthSeconds"] as? String, let seconds = Int(lengthSeconds), seconds >= 0 {
-            return seconds
+        // Player responses give raw seconds; negative or oversized values are skipped
+        if let seconds = row["lengthSeconds"]?.intOrText, seconds >= 0 { return seconds }
+        // Queue rows
+        if let seconds = firstRunClock(row["lengthText"]) { return seconds }
+        for badge in row["badges"].elements {
+            if let seconds = firstRunClock(badge.at("musicInlineBadgeRenderer", "text")) { return seconds }
         }
-        if let lengthSeconds = renderer["lengthSeconds"] as? Int, lengthSeconds >= 0 {
-            return lengthSeconds
-        }
-
-        // 3. lengthText — used by PlaylistPanelVideoRenderer (up next / queue)
-        if let lengthText = renderer["lengthText"] as? [String: Any],
-           let runs = lengthText["runs"] as? [[String: Any]],
-           let first = runs.first,
-           let text = first["text"] as? String,
-           let parsed = parseClock(text) {
-            return parsed
-        }
-
-        // 4. Badges — thumbnail badges with duration
-        if let badges = renderer["badges"] as? [[String: Any]] {
-            for badgeDict in badges {
-                if let badge = badgeDict["musicInlineBadgeRenderer"] as? [String: Any],
-                   let text = badge["text"] as? [String: Any],
-                   let runs = text["runs"] as? [[String: Any]],
-                   let first = runs.first,
-                   let textStr = first["text"] as? String,
-                   let parsed = parseClock(textStr) {
-                    return parsed
-                }
-            }
-        }
-
-        // 5. Subtitle runs — first clock-shaped run wins (durations trail,
-        // but scanning beats assuming the last segment holds it).
-        if let subtitle = renderer["subtitle"] as? [String: Any],
-           let runs = subtitle["runs"] as? [[String: Any]],
-           let found = firstClock(in: runs) {
-            return found
-        }
-
-        // 6. flexColumns[1] subtitle text (for MusicResponsiveListItemRenderer)
-        if let flexColumns = renderer["flexColumns"] as? [[String: Any]], flexColumns.count > 1 {
-            let col = flexColumns[1]
-            let flexRenderer = (col["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any])
-                ?? (col["musicResponsiveListItemColumnRenderer"] as? [String: Any])
-            if let textDict = flexRenderer?["text"] as? [String: Any],
-               let runs = textDict["runs"] as? [[String: Any]],
-               let found = firstClock(in: runs) {
-                return found
-            }
-        }
-
-        return 0
+        return firstClock(row["subtitle"]) ?? firstClock(row.flexColumn(1)) ?? 0
     }
 
-    private static func firstClock(in runs: [[String: Any]]) -> Int? {
-        for run in runs {
-            guard let text = run["text"] as? String else { continue }
-            if let parsed = parseClock(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                return parsed
-            }
-        }
-        return nil
+    private static func firstRunClock(_ text: JSONNode?) -> Int? {
+        (text?["runs"]).elements.first?["text"]?.string.flatMap(parseClock)
+    }
+
+    /// The length isn't always the last run, so every run is tried
+    private static func firstClock(_ text: JSONNode?) -> Int? {
+        (text?["runs"]).elements
+            .compactMap { ($0["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(parseClock) }.first
     }
 }
 

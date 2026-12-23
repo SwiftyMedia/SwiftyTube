@@ -65,17 +65,17 @@ struct NotificationPreferenceParamsTests {
         let json = fixture([allParams, personalizedParams, noneParams])
         #expect(
             NotificationPreferenceParams.endpoint(
-                for: .all, channelId: channelId, in: json
+                for: .all, channelId: channelId, in: .converted(json)
             )?.params == allParams
         )
         #expect(
             NotificationPreferenceParams.endpoint(
-                for: .personalized, channelId: channelId, in: json
+                for: .personalized, channelId: channelId, in: .converted(json)
             )?.params == personalizedParams
         )
         #expect(
             NotificationPreferenceParams.endpoint(
-                for: .none, channelId: channelId, in: json
+                for: .none, channelId: channelId, in: .converted(json)
             )?.params == noneParams
         )
     }
@@ -85,7 +85,7 @@ struct NotificationPreferenceParamsTests {
         let json = fixture([allParams])
         #expect(
             NotificationPreferenceParams.endpoint(
-                for: .all, channelId: "UCother", in: json
+                for: .all, channelId: "UCother", in: .converted(json)
             ) == nil
         )
     }
@@ -114,22 +114,22 @@ struct NotificationPreferenceParamsTests {
     func readsSelected() {
         #expect(
             NotificationPreferenceParams.selectedPreference(
-                channelId: channelId, in: bellFixture(selected: allParams)
+                channelId: channelId, in: .converted(bellFixture(selected: allParams))
             ) == .all
         )
         #expect(
             NotificationPreferenceParams.selectedPreference(
-                channelId: channelId, in: bellFixture(selected: personalizedParams)
+                channelId: channelId, in: .converted(bellFixture(selected: personalizedParams))
             ) == .personalized
         )
         #expect(
             NotificationPreferenceParams.selectedPreference(
-                channelId: channelId, in: bellFixture(selected: noneParams)
+                channelId: channelId, in: .converted(bellFixture(selected: noneParams))
             ) == YouTubeNotificationPreference.none
         )
         #expect(
             NotificationPreferenceParams.selectedPreference(
-                channelId: "UCother", in: bellFixture(selected: noneParams)
+                channelId: "UCother", in: .converted(bellFixture(selected: noneParams))
             ) == nil
         )
     }

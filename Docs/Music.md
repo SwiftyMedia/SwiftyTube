@@ -12,14 +12,14 @@ let tube = InnerTubeClient(config: .music)
 Feeds are browse ids; the same transport drives music shelves and search:
 
 ```swift
-let home = try await tube.browse(browseId: "FEmusic_home")
-let page2 = try await tube.browse(continuation: token)
-let results = try await tube.search(query: "lofi")
-let upNext = try await tube.next(videoId: id, playlistId: playlist)
+let home = try await tube.browseNode(browseId: "FEmusic_home")
+let page2 = try await tube.browseNode(continuation: token)
+let results = try await tube.searchNode(query: "lofi")
+let upNext = try await tube.nextNode(videoId: id, playlistId: playlist)
 let typed: PlayerResponse = try await tube.playerResponse(videoId: id)
 
 // Collect all pages instead of handling continuations by hand:
-let items = try await tube.paginate(
+let items = try await tube.paginateNode(
     browseId: "FEmusic_liked_playlists",
     parse: { MyParser.items(from: $0) },
     continuation: { MyParser.token(from: $0) }
@@ -67,16 +67,16 @@ Liked Songs is playlist `LM` — `addToLikedSongs(videoId:)` /
 ## Queue, suggestions, filtered search
 
 ```swift
-let queueJSON = try await tube.musicQueue(videoId: id)      // or playlistId:
-let queue = YouTubeMusicQueueParser.queue(in: queueJSON)
+let queuePage = try await tube.musicQueueNode(videoId: id)      // or playlistId:
+let queue = YouTubeMusicQueueParser.queue(in: queuePage)
 // queue.items / queue.autoplay / queue.continuation
 
-let suggJSON = try await tube.musicSearchSuggestions(query: "daft")
-let suggestions = YouTubeMusicSearchParser.suggestions(in: suggJSON)
+let answer = try await tube.musicSearchSuggestionsNode(query: "daft")
+let suggestions = YouTubeMusicSearchParser.suggestions(in: answer)
 // .text / .query / .params / .browseId
 
 // Result-type filters plug into the normal search endpoint:
-let songs = try await tube.musicSearch(query: "daft punk", filter: .songs)
+let songs = try await tube.musicSearchNode(query: "daft punk", filter: .songs)
 // YouTubeMusicSearchFilter: .songs .videos .albums .artists .playlists
 //                          .profiles .podcasts .episodes
 // ignoreSpelling: true = exact match (default), false = allow corrections
@@ -89,7 +89,7 @@ artist, album and playlist browse pages — each becomes a
 `YouTubeMusicSongShelf` (`title` + `[ParsedSong]`):
 
 ```swift
-let artistPage = try await tube.browse(browseId: "UC…")
+let artistPage = try await tube.browseNode(browseId: "UC…")
 let shelves = YouTubeMusicShelfParser.songShelves(in: artistPage)
 // or flat: YouTubeMusicShelfParser.songs(in: artistPage)
 ```
@@ -100,15 +100,15 @@ Typed page parsers; shelf items come back as `YouTubeMusicItem`
 (`.song` / `.album` / `.artist` / `.playlist` / `.podcast` / `.episode`):
 
 ```swift
-let home = YouTubeMusicHomeParser.page(in: homeJSON)           // chips, sections, continuation
-let more = YouTubeMusicHomeParser.continuation(in: nextJSON)   // sections, continuation
-let explore = YouTubeMusicExploreParser.sections(in: exploreJSON) // .rows / .cards / .moods
-let album = YouTubeMusicAlbumParser.page(in: albumJSON)
-let podcast = YouTubeMusicPodcastParser.page(in: showJSON)
+let home = YouTubeMusicHomeParser.page(in: homePage)           // chips, sections, continuation
+let more = YouTubeMusicHomeParser.continuation(in: nextPage)   // sections, continuation
+let explore = YouTubeMusicExploreParser.sections(in: explorePage) // .rows / .cards / .moods
+let album = YouTubeMusicAlbumParser.page(in: albumPage)
+let podcast = YouTubeMusicPodcastParser.page(in: showPage)
 
-// Playlist header from the first page, tracks from every page's rows
-let (first, rows) = try await detail.fetchPlaylistRows(playlistId: id)
-let playlist = YouTubeMusicPlaylistParser.page(firstPage: first, rows: rows)
+// The header and every page's tracks; `onPage` gets each page's songs as it arrives
+let detail = PlaylistDetailService(client: tube, store: store)
+let playlist = try await detail.playlistPage(playlistId: id)
 // playlist.isEditable: the account owns it
 ```
 

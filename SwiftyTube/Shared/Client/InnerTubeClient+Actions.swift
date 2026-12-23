@@ -34,6 +34,7 @@ public extension InnerTubeClient {
             authUserIndex: authUserIndex,
             pageId: pageId
         )
+        forgetRunningReads()
     }
 
     /// Ensures visitorData is set, fetching it via the home tab if needed.
@@ -43,7 +44,7 @@ public extension InnerTubeClient {
     ) async throws {
         if auth.visitorData != nil { return }
         let homeId = config.service == .music ? "FEmusic_home" : "FEwhat_to_watch"
-        _ = try await browse(browseId: homeId, client: client, locale: locale)
+        _ = try await browseNode(browseId: homeId, client: client, locale: locale)
     }
 
     /// Playback-grade visitor data for a client that has none, via the
@@ -93,9 +94,7 @@ public extension InnerTubeClient {
                 SwiftyTubeLog.debug("[AvatarResolve] no channelId videoId=\(videoId)")
                 return nil
             }
-            let channelJSON = try await browse(browseId: channelId, client: .web)
-            let avatar = YouTubeChannelParser.avatarURL(in: channelJSON)
-            return avatar
+            return YouTubeChannelParser.avatarURL(in: try await browseNode(browseId: channelId, client: .web))
         } catch {
             SwiftyTubeLog.debug("[AvatarResolve] failed videoId=\(videoId) error=\(error)")
             return nil
@@ -151,28 +150,28 @@ public extension InnerTubeClient {
     /// All pages via continuations. Throws on repeats/cap instead of
     /// returning partial data: callers sweep remote state against the result,
     /// so a truncated page must fail the section, not corrupt the library.
-    func paginate<T>(
+    func paginateNodes<T>(
         browseId: String,
         params: String? = nil,
         maxPages: Int = 50,
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil,
-        parse: @escaping ([String: Any]) -> [T],
-        continuation: @escaping ([String: Any]) -> String?
+        parse: @escaping (JSONNode) -> [T],
+        continuation: @escaping (JSONNode) -> String?
     ) async throws -> [T] {
         var allItems: [T] = []
         var token: String?
         var seenTokens = Set<String>()
         var pages = 0
         repeat {
-            let json: [String: Any]
+            let page: JSONNode
             if let token {
-                json = try await browse(continuation: token)
+                page = try await browseNode(continuation: token)
             } else {
-                json = try await browse(browseId: browseId, params: params, client: client, locale: locale)
+                page = try await browseNode(browseId: browseId, params: params, client: client, locale: locale)
             }
-            allItems.append(contentsOf: parse(json))
-            token = continuation(json)
+            allItems.append(contentsOf: parse(page))
+            token = continuation(page)
             pages += 1
             if let token, !seenTokens.insert(token).inserted {
                 throw InnerTubeError.truncatedResponse("paginate \(browseId): repeated continuation token")
@@ -184,17 +183,44 @@ public extension InnerTubeClient {
         return allItems
     }
 
+    /// `paginateNodes` for dictionary parsers
+    @available(*, deprecated, renamed: "paginateNodes")
+    func paginate<T>(
+        browseId: String,
+        params: String? = nil,
+        maxPages: Int = 50,
+        client: YouTubeClient? = nil,
+        locale: YouTubeLocale? = nil,
+        parse: @escaping ([String: Any]) -> [T],
+        continuation: @escaping ([String: Any]) -> String?
+    ) async throws -> [T] {
+        try await paginateNodes(
+            browseId: browseId, params: params, maxPages: maxPages, client: client, locale: locale,
+            parse: { parse($0.dictionary ?? [:]) }, continuation: { continuation($0.dictionary ?? [:]) }
+        )
+    }
+
     // MARK: - Account
 
     /// Account menu (verifies signed-in state).
+    @available(*, deprecated, renamed: "accountMenuNode")
     func accountMenu(
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil,
         poToken: String? = nil
     ) async throws -> [String: Any] {
+        try await accountMenuNode(client: client, locale: locale, poToken: poToken).dictionary ?? [:]
+    }
+
+    /// `accountMenu`, read as a `JSONNode`
+    func accountMenuNode(
+        client: YouTubeClient? = nil,
+        locale: YouTubeLocale? = nil,
+        poToken: String? = nil
+    ) async throws -> JSONNode {
         var body: [String: Any] = ["context": contextDict(client: client, locale: locale)]
         if let poToken { body["serviceIntegrityDimensions"] = ["poToken": poToken] }
-        return try await post(endpoint: "account/account_menu", body: body, client: client)
+        return try await postNode(endpoint: "account/account_menu", body: body, client: client)
     }
 
     /// Probes `account/account_menu` to confirm the session is still valid.
@@ -202,12 +228,12 @@ public extension InnerTubeClient {
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil
     ) async throws -> Bool {
-        let json = try await accountMenu(client: client, locale: locale)
-        if let runs = BrowseLens.accountNameRuns(json), !runs.isEmpty {
+        let menu = try await accountMenuNode(client: client, locale: locale)
+        if let runs = BrowseLens.accountNameRuns(menu), !runs.isEmpty {
             return true
         }
-        guard let identity = BrowseLens.signedInAccount(json) else {
-            if let dumpPath = PlaylistDetailService.dumpDiagnosticJSON(playlistId: "account_menu", json: json) {
+        guard let identity = BrowseLens.signedInAccount(menu) else {
+            if let dumpPath = PlaylistDetailService.dumpDiagnosticJSON(playlistId: "account_menu", page: menu) {
                 SwiftyTubeLog.notice("verifySession: no account header in menu — dumped response to \(dumpPath)")
             } else {
                 SwiftyTubeLog.error("verifySession: empty account menu response")
@@ -227,8 +253,8 @@ public extension InnerTubeClient {
         client: YouTubeClient? = nil,
         locale: YouTubeLocale? = nil
     ) async throws -> AccountInfo {
-        let json = try await accountMenu(client: client, locale: locale)
-        let info = Self.extractAccountInfo(from: json)
+        let menu = try await accountMenuNode(client: client, locale: locale)
+        let info = Self.extractAccountInfo(from: menu)
         if info.name.isEmpty || info.name == "Guest" {
             SwiftyTubeLog.notice("accountInfo: guest-shaped menu — no active account header")
         } else {
@@ -239,52 +265,26 @@ public extension InnerTubeClient {
         return info
     }
 
-    static func extractAccountInfo(from json: [String: Any]) -> AccountInfo {
-        guard let actions = json["actions"] as? [[String: Any]],
-              let first = actions.first,
-              let openPopup = first["openPopupAction"] as? [String: Any],
-              let popup = openPopup["popup"] as? [String: Any],
-              let multiPageMenu = (popup["multiPageMenuRenderer"]
-                  ?? popup["musicMultiPageMenuRenderer"]) as? [String: Any],
-              let header = multiPageMenu["header"] as? [String: Any],
-              let activeAccount = header["activeAccountHeaderRenderer"] as? [String: Any] else {
-            return AccountInfo(name: "Guest")
-        }
-        let name = InnerTubeJSON.runsText(activeAccount["accountName"] as? [String: Any]) ?? "Guest"
-        let email = InnerTubeJSON.runsText(activeAccount["email"] as? [String: Any])
-        let handle = InnerTubeJSON.runsText(activeAccount["channelHandle"] as? [String: Any])
-        let thumbnails = (activeAccount["accountPhoto"] as? [String: Any])?["thumbnails"] as? [[String: Any]]
+    static func extractAccountInfo(from menu: JSONNode) -> AccountInfo {
+        let popup = menu["actions"].elements.first?.at("openPopupAction", "popup")
+        guard let header = (popup?["multiPageMenuRenderer"] ?? popup?["musicMultiPageMenuRenderer"])?
+            .at("header", "activeAccountHeaderRenderer") else { return AccountInfo(name: "Guest") }
         return AccountInfo(
-            name: name,
-            email: email,
-            channelHandle: handle,
-            thumbnailUrl: InnerTubeJSON.lastThumbnailURL(thumbnails),
-            channelId: channelAccountId(in: activeAccount)
+            name: header["accountName"]?.text ?? "Guest",
+            email: header["email"]?.text,
+            channelHandle: header["channelHandle"]?.text,
+            thumbnailUrl: header["accountPhoto"]?.thumbnailURL,
+            channelId: channelId(in: header)
         )
     }
 
-    /// The account header links the viewer's own channel. Its nesting varies
-    /// (browse endpoint vs. channel URL), so scan the header subtree for the
-    /// first canonical "UC…" channel id.
-    private static func channelAccountId(in node: Any) -> String? {
-        if let dict = node as? [String: Any] {
-            if let browseId = dict["browseId"] as? String, browseId.hasPrefix("UC") {
-                return browseId
-            }
-            if let url = dict["url"] as? String, let range = url.range(of: "/channel/") {
-                var id = url[range.upperBound...]
-                if let slash = id.firstIndex(of: "/") { id = id[..<slash] }
-                if id.hasPrefix("UC") { return String(id) }
-            }
-            for value in dict.values {
-                if let id = channelAccountId(in: value) { return id }
-            }
-        } else if let array = node as? [Any] {
-            for value in array {
-                if let id = channelAccountId(in: value) { return id }
-            }
+    /// The viewer's own channel, which the header links by id or by URL, at varying depths
+    private static func channelId(in node: JSONNode) -> String? {
+        if let id = node["browseId"]?.string, id.hasPrefix("UC") { return id }
+        if let url = node["url"]?.string, let range = url.range(of: "/channel/UC") {
+            return "UC" + url[range.upperBound...].prefix { $0 != "/" }
         }
-        return nil
+        return node.members.lazy.compactMap { channelId(in: $0.value) }.first ?? node.elements.lazy.compactMap(channelId).first
     }
 
     // MARK: - Likes
@@ -440,20 +440,8 @@ public extension InnerTubeClient {
         client: YouTubeClient?,
         locale: YouTubeLocale?
     ) async throws -> String? {
-        let json = try await browse(browseId: channelId, client: client, locale: locale)
-        var stack: [Any] = [json]
-        while let node = stack.popLast() {
-            if let dict = node as? [String: Any] {
-                if let endpoint = dict["subscribeEndpoint"] as? [String: Any],
-                   let params = endpoint["params"] as? String {
-                    return params
-                }
-                stack.append(contentsOf: dict.values)
-            } else if let array = node as? [Any] {
-                stack.append(contentsOf: array)
-            }
-        }
-        return nil
+        try await browseNode(browseId: channelId, client: client, locale: locale)
+            .first("subscribeEndpoint") { $0["params"]?.string != nil }?["params"]?.string
     }
 
     func unsubscribe(
@@ -511,6 +499,9 @@ extension InnerTubeClient {
             SwiftyTubeLog.error("Failed to build playback tracking request")
             throw InnerTubeError.invalidResponse
         }
+        // The play lands in the watch history
+        forgetRunningReads()
+        defer { forgetRunningReads() }
         let (data, http) = try await HttpClient.data(for: request, session: session)
         guard (200 ... 299).contains(http.statusCode) else {
             SwiftyTubeLog.error("Playback tracking HTTP \(http.statusCode)")

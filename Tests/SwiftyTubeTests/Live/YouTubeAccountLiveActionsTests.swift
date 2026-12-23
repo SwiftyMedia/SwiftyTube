@@ -33,17 +33,17 @@ struct YouTubeAccountLiveActionsTests {
         let (client, _) = try await session()
         let seed = try await seedVideo(client: client)
 
-        let before = likeStatus(in: try await client.next(videoId: seed.videoId))
+        let before = likeStatus(in: try await client.nextNode(videoId: seed.videoId))
 
         _ = try await client.like(videoId: seed.videoId, client: .web)
         let liked = await waitFor {
-            likeStatus(in: try await client.next(videoId: seed.videoId)) == "LIKE"
+            likeStatus(in: try await client.nextNode(videoId: seed.videoId)) == "LIKE"
         }
         #expect(liked)
 
         _ = try await client.unlike(videoId: seed.videoId, client: .web)
         let unliked = await waitFor {
-            likeStatus(in: try await client.next(videoId: seed.videoId)) == "INDIFFERENT"
+            likeStatus(in: try await client.nextNode(videoId: seed.videoId)) == "INDIFFERENT"
         }
         #expect(unliked)
 
@@ -156,7 +156,7 @@ struct YouTubeAccountLiveActionsTests {
             #expect(added)
 
             // Remove it again — needs the playlist-scoped setVideoId.
-            let page = try await client.browse(browseId: YouTubeFeeds.playlistBrowseId(playlistId), client: .web)
+            let page = try await client.browseNode(browseId: YouTubeFeeds.playlistBrowseId(playlistId), client: .web)
             guard let setVideoId = YouTubeFeedParser.setVideoId(
                 forVideoId: seed.videoId, in: page
             ) else {
@@ -214,7 +214,7 @@ struct YouTubeAccountLiveActionsTests {
 
             // Collect setVideoIds keyed by videoId — they are playlist-scoped.
             func setIds() async throws -> [String: String] {
-                let page = try await client.browse(
+                let page = try await client.browseNode(
                     browseId: YouTubeFeeds.playlistBrowseId(playlistId), client: .web
                 )
                 var map: [String: String] = [:]
@@ -276,9 +276,9 @@ struct YouTubeAccountLiveActionsTests {
 
     /// A second distinct video id from the music home feed.
     private func secondVideoId(client: InnerTubeClient, excluding first: String) async throws -> String {
-        let json = try await client.browse(browseId: "FEmusic_home")
+        let json = try await client.browseNode(browseId: "FEmusic_home")
         var videoIds: [String] = []
-        var stack: [Any] = [json]
+        var stack: [Any] = [json.dictionary ?? [:]]
         while let node = stack.popLast() {
             if let dict = node as? [String: Any] {
                 if let videoId = dict["videoId"] as? String,
@@ -298,7 +298,7 @@ struct YouTubeAccountLiveActionsTests {
 
     /// Ordered video ids in a playlist page (first page only — test playlists are tiny).
     private func playlistVideoIds(client: InnerTubeClient, playlistId: String) async throws -> [String] {
-        let page = try await client.browse(
+        let page = try await client.browseNode(
             browseId: YouTubeFeeds.playlistBrowseId(playlistId), client: .web
         )
         return YouTubeFeedParser.videos(in: page).map(\.videoId)
@@ -394,9 +394,9 @@ struct YouTubeAccountLiveActionsTests {
     /// Video ids come from music feed rows; the channel id is read back from
     /// the web `/next` owner block so the pair is always consistent.
     private func seedVideo(client: InnerTubeClient) async throws -> SeedVideo {
-        let json = try await client.browse(browseId: "FEmusic_home")
+        let json = try await client.browseNode(browseId: "FEmusic_home")
         var videoIds: [String] = []
-        var stack: [Any] = [json]
+        var stack: [Any] = [json.dictionary ?? [:]]
         while let node = stack.popLast() {
             if let dict = node as? [String: Any] {
                 if let videoId = dict["videoId"] as? String,
@@ -409,7 +409,7 @@ struct YouTubeAccountLiveActionsTests {
             }
         }
         for videoId in videoIds.prefix(8) {
-            guard let next = try? await client.next(videoId: videoId, client: .web) else { continue }
+            guard let next = try? await client.nextNode(videoId: videoId, client: .web) else { continue }
             let watch = YouTubeWatchParser.watch(in: next, videoId: videoId)
             if let channelId = watch.video?.channelId, !channelId.isEmpty {
                 return SeedVideo(videoId: videoId, channelId: channelId)
@@ -430,9 +430,9 @@ struct YouTubeAccountLiveActionsTests {
 
     /// `likeStatus` ("LIKE"/"DISLIKE"/"INDIFFERENT") of the like button in a
     /// `/next` response.
-    private func likeStatus(in json: [String: Any]) -> String? {
+    private func likeStatus(in json: JSONNode) -> String? {
         var found: String?
-        var stack: [Any] = [json]
+        var stack: [Any] = [json.dictionary ?? [:]]
         while let node = stack.popLast() {
             if let dict = node as? [String: Any] {
                 if let status = dict["likeStatus"] as? String {
@@ -450,9 +450,9 @@ struct YouTubeAccountLiveActionsTests {
     /// find album (`MPREb_`) browse ids in search responses.
     private func discoverBrowseId(prefix: String, client: InnerTubeClient) async throws -> String? {
         for query in ["lofi", "jazz", "synthwave", "classical"] {
-            guard let json = try? await client.search(query: query) else { continue }
+            guard let json = try? await client.searchNode(query: query) else { continue }
             var found: String?
-            var stack: [Any] = [json]
+            var stack: [Any] = [json.dictionary ?? [:]]
             while let node = stack.popLast() {
                 if let dict = node as? [String: Any] {
                     for value in dict.values {
@@ -475,14 +475,14 @@ struct YouTubeAccountLiveActionsTests {
     private func playlistContains(
         client: InnerTubeClient, playlistId: String, videoId: String
     ) async throws -> Bool {
-        let page = try await client.browse(browseId: YouTubeFeeds.playlistBrowseId(playlistId), client: .web)
+        let page = try await client.browseNode(browseId: YouTubeFeeds.playlistBrowseId(playlistId), client: .web)
         return YouTubeFeedParser.videos(in: page).contains { $0.videoId == videoId }
     }
 
     private func albumInLibrary(client: InnerTubeClient, browseId: String) async throws -> Bool {
-        let page = try await client.browse(browseId: "FEmusic_liked_albums")
+        let page = try await client.browseNode(browseId: "FEmusic_liked_albums")
         var found = false
-        var stack: [Any] = [page]
+        var stack: [Any] = [page.dictionary ?? [:]]
         while let node = stack.popLast(), !found {
             if let dict = node as? [String: Any] {
                 for value in dict.values {
@@ -504,7 +504,7 @@ struct YouTubeAccountLiveActionsTests {
     private func channelSubscribed(
         client: InnerTubeClient, channelId: String
     ) async throws -> Bool? {
-        let json = try await client.browse(browseId: channelId)
+        let json = try await client.browseNode(browseId: channelId)
         return YouTubeWatchParser.isSubscribed(in: json)
     }
 

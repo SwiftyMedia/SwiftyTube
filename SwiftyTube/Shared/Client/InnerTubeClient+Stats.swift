@@ -225,6 +225,9 @@ extension InnerTubeClient {
         guard let request = RequestBuilder.buildWatchtimeRequest(beacon) else {
             throw InnerTubeError.invalidResponse
         }
+        // Watch progress shows in the history and feeds
+        forgetRunningReads()
+        defer { forgetRunningReads() }
         let (data, http) = try await HttpClient.data(for: request, session: session)
         // Stats endpoints answer 204/200 with an empty body on success.
         guard (200 ... 299).contains(http.statusCode) else {

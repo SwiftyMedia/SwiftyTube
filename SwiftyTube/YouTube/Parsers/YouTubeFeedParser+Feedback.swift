@@ -8,75 +8,40 @@
 import Foundation
 
 extension YouTubeFeedParser {
-    /// "Not interested" from a lockup's ⋮ sheet.
-    static func notInterested(inLockup lockup: [String: Any]) -> YouTubeFeedback? {
-        notInterested(inMenu: lockupMenu(lockup))
+    /// "Not interested" from a row's ⋮ menu. Its icon is `HIDE` in lockup
+    /// sheets and `NOT_INTERESTED` in older menus.
+    static func notInterested(inMenu menu: JSONNode?) -> YouTubeFeedback? {
+        feedback(inMenu: menu, icons: ["HIDE", "NOT_INTERESTED"])
     }
 
-    static func notInterested(inMenu menu: [String: Any]?) -> YouTubeFeedback? {
-        feedback(inMenu: menu, icons: notInterestedIcons)
+    /// "Don't recommend channel" from a row's ⋮ menu
+    static func dontRecommendChannel(inMenu menu: JSONNode?) -> YouTubeFeedback? {
+        feedback(inMenu: menu, icons: ["REMOVE"])
     }
-
-    /// "Don't recommend channel" from a lockup's ⋮ sheet
-    static func dontRecommendChannel(inLockup lockup: [String: Any]) -> YouTubeFeedback? {
-        dontRecommendChannel(inMenu: lockupMenu(lockup))
-    }
-
-    static func dontRecommendChannel(inMenu menu: [String: Any]?) -> YouTubeFeedback? {
-        feedback(inMenu: menu, icons: dontRecommendIcons)
-    }
-
-    private static func lockupMenu(_ lockup: [String: Any]) -> [String: Any]? {
-        InnerTubeDecode.dict(at: ["metadata", "lockupMetadataViewModel", "menuButton"], in: lockup)
-    }
-
-    /// Icons YouTube puts on "Not interested": `HIDE` in lockup sheets,
-    /// `NOT_INTERESTED` in older menus. "Don't recommend channel" uses
-    /// `REMOVE`, so neither is picked up for the other.
-    private static let notInterestedIcons: Set<String> = ["HIDE", "NOT_INTERESTED"]
-    private static let dontRecommendIcons: Set<String> = ["REMOVE"]
 
     /// The menu item with one of `icons`, in either menu shape:
     /// `listItemViewModel` (lockups) or `menuServiceItemRenderer` (older
     /// video renderers). Matched by icon so it works in any language.
-    private static func feedback(inMenu menu: [String: Any]?, icons: Set<String>) -> YouTubeFeedback? {
-        guard let menu else { return nil }
+    private static func feedback(inMenu menu: JSONNode?, icons: Set<String>) -> YouTubeFeedback? {
         var result: YouTubeFeedback?
-        walk(menu) { item, key in
-            guard result == nil else { return }
-            let icon: String?
-            switch key {
-            case "listItemViewModel":
-                icon = InnerTubeDecode.array(at: ["leadingImage", "sources"], in: item)?
-                    .lazy
-                    .compactMap { InnerTubeDecode.string(at: ["clientResource", "imageName"], in: $0) }
-                    .first
-            case "menuServiceItemRenderer":
-                icon = InnerTubeDecode.string(at: ["icon", "iconType"], in: item)
-            default:
-                return
+        menu?.forEach(["listItemViewModel", "menuServiceItemRenderer"]) { item, name in
+            var icon = name == 1 ? item.at("icon", "iconType")?.string : nil
+            if name == 0 {
+                for source in item.at("leadingImage", "sources").elements {
+                    icon = icon ?? source.at("clientResource", "imageName")?.string
+                }
             }
-            guard let icon, icons.contains(icon) else { return }
-            result = feedback(in: item)
+            if let icon, icons.contains(icon) { result = feedback(in: item) }
+            return result == nil
         }
         return result
     }
 
     /// The first `feedbackEndpoint` under `item`, plus the undo token from
     /// the "Video removed" notice YouTube shows in the row's place.
-    static func feedback(in item: [String: Any]) -> YouTubeFeedback? {
-        var endpoint: [String: Any]?
-        walk(item) { renderer, key in
-            if endpoint == nil, key == "feedbackEndpoint" { endpoint = renderer }
-        }
-        guard let endpoint,
-              let token = endpoint["feedbackToken"] as? String, !token.isEmpty else { return nil }
-        var undoToken: String?
-        walk(endpoint) { renderer, key in
-            if undoToken == nil, key == "undoFeedbackEndpoint" {
-                undoToken = renderer["undoToken"] as? String
-            }
-        }
-        return YouTubeFeedback(token: token, undoToken: undoToken)
+    private static func feedback(in item: JSONNode) -> YouTubeFeedback? {
+        guard let endpoint = item.first("feedbackEndpoint"),
+              let token = endpoint["feedbackToken"]?.string, !token.isEmpty else { return nil }
+        return YouTubeFeedback(token: token, undoToken: endpoint.first("undoFeedbackEndpoint")?["undoToken"]?.string)
     }
 }

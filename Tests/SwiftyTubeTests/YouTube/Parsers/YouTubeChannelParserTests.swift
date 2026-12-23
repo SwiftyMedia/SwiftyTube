@@ -35,7 +35,7 @@ struct YouTubeChannelParserTests {
           ] } }
         }
         """#)
-        let page = YouTubeChannelParser.channelPage(in: json)
+        let page = YouTubeChannelParser.channelPage(in: .converted(json))
         #expect(page.channel?.title == "Legacy")
         #expect(page.channel?.channelId == "UClegacy")
         #expect(page.channel?.subscriberCountText == "1.2M subscribers")
@@ -63,7 +63,7 @@ struct YouTubeChannelParserTests {
           } }
         }
         """#)
-        let page = YouTubeChannelParser.channelPage(in: json)
+        let page = YouTubeChannelParser.channelPage(in: .converted(json))
         #expect(page.channel?.thumbnailURL == "avatar")
         #expect(page.bannerURL == "banner")
     }
@@ -99,7 +99,7 @@ struct YouTubeChannelParserTests {
           ] } }
         }
         """#)
-        let page = YouTubeChannelParser.channelPage(in: json)
+        let page = YouTubeChannelParser.channelPage(in: .converted(json))
         #expect(page.channel?.title == "Modern")
         #expect(page.channel?.subscriberCountText == "2.5M subscribers")
         #expect(page.channel?.videoCountText == "900 videos")
@@ -117,7 +117,7 @@ struct YouTubeChannelParserTests {
                 "endpoint": { "browseEndpoint": { "params": "P" } } } }
         ] } } }
         """#)
-        let page = YouTubeChannelParser.channelPage(in: json)
+        let page = YouTubeChannelParser.channelPage(in: .converted(json))
         #expect(page.channel == nil)
         #expect(page.tabs.count == 1)
     }

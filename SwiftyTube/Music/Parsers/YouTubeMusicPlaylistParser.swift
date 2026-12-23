@@ -7,16 +7,17 @@
 
 import Foundation
 
-/// Parses a playlist browse response (`VL…`) plus the track rows of all its pages
+/// Parses a playlist browse response (`VL…`)
 public enum YouTubeMusicPlaylistParser: Sendable {
-    /// Header from the first page, tracks from `rows` (every page's rows, as `PlaylistDetailService.fetchPlaylistRows` returns them)
-    public static func page(firstPage json: [String: Any], rows: [[String: Any]]) -> YouTubeMusicPlaylistPage {
-        var page = YouTubeMusicPlaylistPage(isEditable: containsEditableHeader(in: json))
-        if let header = header(in: json) {
+    /// Header from the first page, with the songs of every page. `PlaylistDetailService.playlistPage` fetches and reads them all
+    public static func page(firstPage: JSONNode, songs: [YouTubeMusicSong] = []) -> YouTubeMusicPlaylistPage {
+        // YouTube Music sends the editable header only for the account's own playlists
+        var page = YouTubeMusicPlaylistPage(isEditable: firstPage.contains("musicEditablePlaylistDetailHeaderRenderer"))
+        if let header = header(in: firstPage) {
             applyHeader(header, to: &page)
         }
 
-        page.songs = songs(inRows: rows)
+        page.songs = songs
         // Summed track lengths beat the rounded header length, but only when every track is there
         let headerCount = page.songCount
         if page.songCount == 0 { page.songCount = page.songs.count }
@@ -39,60 +40,40 @@ public enum YouTubeMusicPlaylistParser: Sendable {
     }
 
     /// Track count the page's header states ("100 songs"), nil when it states none
-    static func headerSongCount(in json: [String: Any]) -> Int? {
-        guard let header = header(in: json) else { return nil }
+    static func headerSongCount(in page: JSONNode) -> Int? {
+        guard let header = header(in: page) else { return nil }
         var page = YouTubeMusicPlaylistPage()
         applySecondSubtitle(header, to: &page)
         return page.songCount > 0 ? page.songCount : nil
     }
 
     /// Songs of playlist track rows, rows without a video id dropped
-    public static func songs(inRows rows: [[String: Any]]) -> [YouTubeMusicSong] {
-        rows.compactMap { row in
-            (row["musicResponsiveListItemRenderer"] as? [String: Any]).flatMap(YouTubeMusicItemParser.song)
-        }
-    }
-
-    /// True when `musicEditablePlaylistDetailHeaderRenderer` appears anywhere; YouTube Music sends it only for the account's own playlists
-    static func containsEditableHeader(in value: Any) -> Bool {
-        var stack: [Any] = [value]
-        while let node = stack.popLast() {
-            if let dict = node as? [String: Any] {
-                if dict["musicEditablePlaylistDetailHeaderRenderer"] != nil { return true }
-                stack.append(contentsOf: dict.values)
-            } else if let array = node as? [Any] {
-                stack.append(contentsOf: array)
-            }
-        }
-        return false
+    public static func songs(inRows rows: some Sequence<JSONNode>) -> [YouTubeMusicSong] {
+        rows.compactMap { $0["musicResponsiveListItemRenderer"].flatMap(YouTubeMusicItemParser.song) }
     }
 
     /// The responsive header, the editable header's inner header, else the top-level header
-    private static func header(in json: [String: Any]) -> [String: Any]? {
-        let firstItem = BrowseLens.firstSectionItem(json)
-        let section = firstItem
-            .flatMap { InnerTubeDecode.array(at: ["itemSectionRenderer", "contents"], in: $0)?.first }
-            ?? firstItem
-        func detailOrResponsive(_ dict: [String: Any]?) -> [String: Any]? {
-            dict?["musicDetailHeaderRenderer"] as? [String: Any] ?? dict?["musicResponsiveHeaderRenderer"] as? [String: Any]
+    private static func header(in page: JSONNode) -> JSONNode? {
+        let firstItem = BrowseLens.firstSectionItem(page)
+        let section = (firstItem?.at("itemSectionRenderer", "contents")).elements.first ?? firstItem
+        func detailOrResponsive(_ header: JSONNode?) -> JSONNode? {
+            header?["musicDetailHeaderRenderer"] ?? header?["musicResponsiveHeaderRenderer"]
         }
-        return section?["musicResponsiveHeaderRenderer"] as? [String: Any]
-            ?? detailOrResponsive(InnerTubeDecode.dict(at: ["musicEditablePlaylistDetailHeaderRenderer", "header"], in: section ?? [:]))
-            ?? detailOrResponsive(json["header"] as? [String: Any])
+        return section?["musicResponsiveHeaderRenderer"]
+            ?? detailOrResponsive(section?.at("musicEditablePlaylistDetailHeaderRenderer", "header"))
+            ?? detailOrResponsive(page["header"])
     }
 
-    private static func applyHeader(_ header: [String: Any], to page: inout YouTubeMusicPlaylistPage) {
-        page.title = InnerTubeJSON.runsText(header["title"] as? [String: Any])
-        page.thumbnailUrl = InnerTubeJSON.musicThumbnailURL(header)
-        page.descriptionText = InnerTubeJSON.runsText(header["description"] as? [String: Any])
+    private static func applyHeader(_ header: JSONNode, to page: inout YouTubeMusicPlaylistPage) {
+        page.title = header["title"]?.text
+        page.thumbnailUrl = header.thumbnailURL
+        page.descriptionText = header["description"]?.text
 
-        if let firstRun = InnerTubeDecode.array(at: ["straplineTextOne", "runs"], in: header)?.first,
-           let text = firstRun["text"] as? String {
-            page.authorName = text
-            page.authorBrowseId = InnerTubeDecode.string(at: ["navigationEndpoint", "browseEndpoint", "browseId"], in: firstRun)
+        if let strapline = header.at("straplineTextOne", "runs").elements.first, let name = strapline["text"]?.string {
+            page.authorName = name
+            page.authorBrowseId = strapline.browseId
         }
-        if page.authorName == nil,
-           let stack = InnerTubeDecode.dict(at: ["facepile", "avatarStackViewModel"], in: header) {
+        if page.authorName == nil, let stack = header.at("facepile", "avatarStackViewModel") {
             applyFacepile(stack, to: &page)
         }
         if page.authorName == nil {
@@ -102,47 +83,41 @@ public enum YouTubeMusicPlaylistParser: Sendable {
     }
 
     /// Owner of self-authored playlists, shown as an avatar stack
-    private static func applyFacepile(_ stack: [String: Any], to page: inout YouTubeMusicPlaylistPage) {
-        page.authorName = InnerTubeDecode.string(at: ["text", "content"], in: stack)
-        page.authorBrowseId = InnerTubeDecode.string(
-            at: ["rendererContext", "commandContext", "onTap", "innertubeCommand", "browseEndpoint", "browseId"],
-            in: stack
-        )
-        let firstAvatar = (stack["avatars"] as? [[String: Any]])?.first
-        let firstSource = firstAvatar.flatMap { InnerTubeDecode.array(at: ["avatarViewModel", "image", "sources"], in: $0)?.first }
-        page.authorAvatarUrl = firstSource?["url"] as? String
+    private static func applyFacepile(_ stack: JSONNode, to page: inout YouTubeMusicPlaylistPage) {
+        page.authorName = stack.at("text", "content")?.string
+        page.authorBrowseId = stack.at(
+            "rendererContext", "commandContext", "onTap", "innertubeCommand", "browseEndpoint", "browseId"
+        )?.string
+        page.authorAvatarUrl = stack["avatars"].elements.first?.at("avatarViewModel", "image", "sources")
+            .elements.first?["url"]?.string
         if page.authorAvatarUrl == nil {
-            SwiftyTubeLog.debug("Playlist facepile without an avatar URL, keys=\(stack.keys.sorted())")
+            SwiftyTubeLog.debug("Playlist facepile without an avatar URL, keys=\(stack.members.map(\.key).sorted())")
         }
     }
 
     /// First plain subtitle run, replaced by the first linked one
-    private static func applySubtitleAuthor(_ header: [String: Any], to page: inout YouTubeMusicPlaylistPage) {
-        for run in InnerTubeDecode.array(at: ["subtitle", "runs"], in: header) ?? [] {
-            guard let text = run["text"] as? String else { continue }
-            let trimmed = text.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed == "•" { continue }
-            if let browseId = InnerTubeDecode.string(at: ["navigationEndpoint", "browseEndpoint", "browseId"], in: run) {
-                page.authorName = trimmed
+    private static func applySubtitleAuthor(_ header: JSONNode, to page: inout YouTubeMusicPlaylistPage) {
+        for run in header.at("subtitle", "runs").elements {
+            let text = run["text"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
+            if text.isEmpty || text == "•" { continue }
+            if let browseId = run.browseId {
+                page.authorName = text
                 page.authorBrowseId = browseId
                 break
-            } else if page.authorName == nil {
-                page.authorName = trimmed
             }
+            page.authorName = page.authorName ?? text
         }
     }
 
     /// Track count and length from "120 songs • 6+ hours" or "12 songs • 45:30"
-    private static func applySecondSubtitle(_ header: [String: Any], to page: inout YouTubeMusicPlaylistPage) {
-        for run in InnerTubeDecode.array(at: ["secondSubtitle", "runs"], in: header) ?? [] {
-            guard let text = run["text"] as? String else { continue }
-            let trimmed = text.trimmingCharacters(in: .whitespaces)
-            let lower = trimmed.lowercased()
-            if ["song", "Song", "track", "Track", "video", "Video"].contains(where: { trimmed.contains($0) }) {
-                if let count = YouTubeMusicAlbumParser.firstNumber(in: trimmed) { page.songCount = count }
-            } else if trimmed.contains(":") {
-                page.duration = DurationFormat.parseClock(trimmed) ?? 0
-            } else if let length = spokenLength(lower) {
+    private static func applySecondSubtitle(_ header: JSONNode, to page: inout YouTubeMusicPlaylistPage) {
+        for run in header.at("secondSubtitle", "runs").elements {
+            guard let text = run["text"]?.string?.trimmingCharacters(in: .whitespaces) else { continue }
+            if ["song", "Song", "track", "Track", "video", "Video"].contains(where: { text.contains($0) }) {
+                if let count = YouTubeMusicAlbumParser.firstNumber(in: text) { page.songCount = count }
+            } else if text.contains(":") {
+                page.duration = DurationFormat.parseClock(text) ?? 0
+            } else if let length = spokenLength(text.lowercased()) {
                 page.duration = length
             }
         }
