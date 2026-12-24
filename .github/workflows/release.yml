@@ -1,7 +1,7 @@
 name: Release
 
 # Actions → Release → Run workflow asks for the new version, then:
-# checks it, sets it everywhere the version is written, runs the tests,
+# checks it and that CI passed, sets it everywhere the version is written,
 # commits "chore: release vX.Y.Z", tags vX.Y.Z and publishes a GitHub
 # release listing the commits since the last tag.
 on:
@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: write
+  actions: read # for the CI check
 
 # One release at a time.
 concurrency:
@@ -26,8 +27,8 @@ defaults:
 
 jobs:
   release:
-    runs-on: macos-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-latest # GitHub often has no free Mac, and nothing here needs one
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,6 +74,23 @@ jobs:
             echo "previous=$previous"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Check that CI passed
+        # Any passed run counts, as long as it tested the same code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          passed="$(gh run list --workflow ci.yml --status success --limit 50 --json headSha --jq '.[].headSha')"
+          for sha in $passed; do
+            if git cat-file -e "$sha^{commit}" 2> /dev/null &&
+               git diff --quiet "$sha" HEAD -- SwiftyTube Tests Package.swift Package.resolved; then
+              echo "CI passed on $sha, which has the same code."
+              exit 0
+            fi
+          done
+          echo "::error::CI hasn't passed on this code yet. Open Actions → CI, re-run the latest run on $GITHUB_REF_NAME, then release again."
+          exit 1
+
       - name: Set the version
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -92,21 +110,6 @@ jobs:
             fi
           done
           git diff
-
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
-
-      - name: Build
-        run: swift build
-
-      - name: Test
-        # Same skips as ci.yml: the live tests need an account and wifi.
-        run: >-
-          swift test
-          --skip "InnerTubeLiveTests"
-          --skip "YouTubeParserLiveTests"
-          --skip "YouTubeAccountLiveTests"
-          --skip "StreamingTests/(liveDuration|liveResolveHandler)"
 
       - name: Write the release notes
         env:
